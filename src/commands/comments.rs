@@ -4,6 +4,7 @@
 
 use pk_cli_core::transport::Transport;
 use pk_cli_core::{confirm, output, CliError, Paged};
+use pk_cli_social::{mark_answered, FailedPost, Post, Unanswered, Waiting};
 use serde_json::{json, Map, Value};
 
 use super::posts::PLATFORM;
@@ -172,9 +173,9 @@ fn list(ctx: &Ctx, post_id: &str) -> Result<(), CliError> {
     social.require_scope(social::COMMENT_READ, "reading comments")?;
     let (threads, cut) = threads(&social, post_id)?;
     let url = post_url(ctx, post_id);
-    let items: Vec<Value> = threads
+    let items: Vec<pk_cli_social::Comment> = threads
         .iter()
-        .map(|c| comment_item(c, &threads, url.as_deref()))
+        .map(|c| thread_item(c, url.as_deref()))
         .collect();
     let mut page = Paged::new("comment", items);
     if cut {
@@ -195,7 +196,7 @@ fn list(ctx: &Ctx, post_id: &str) -> Result<(), CliError> {
     }
     for c in &page.items {
         println!("{}", line(c));
-        for r in c["replies"].as_array().into_iter().flatten() {
+        for r in &c.replies {
             println!("    {}", line(r));
         }
     }
@@ -213,9 +214,10 @@ fn unanswered_cmd(ctx: &Ctx, a: &UnansweredArgs) -> Result<(), CliError> {
     let social = ctx.social(&parts)?;
     social.require_scope(social::COMMENT_READ, "reading comments")?;
     let posts = recent_posts(&social, a.posts as usize)?;
-    let mut items = Vec::new();
-    let mut cut_posts = Vec::new();
-    let mut failed = Vec::new();
+    let mut report = Unanswered {
+        posts_checked: posts.len() as u64,
+        ..Unanswered::default()
+    };
     for p in &posts {
         if p.comments == Some(0) {
             continue;
@@ -223,46 +225,30 @@ fn unanswered_cmd(ctx: &Ctx, a: &UnansweredArgs) -> Result<(), CliError> {
         match threads(&social, &p.id) {
             Ok((threads, cut)) => {
                 if cut {
-                    cut_posts.push(p.id.clone());
+                    report.cut_posts.push(p.id.clone());
                 }
-                for c in unanswered(&threads) {
-                    let thread_cut =
-                        thread_root(&threads, &c.comment_id).is_some_and(|root| root.replies_cut);
-                    let mut m = Map::new();
-                    m.insert("platform".into(), json!(PLATFORM));
-                    m.insert("post_id".into(), json!(p.id));
-                    if let Some(u) = &p.url {
-                        m.insert("post_url".into(), json!(u));
+                let mut post = Post::new(PLATFORM, &p.id);
+                post.url = p.url.clone();
+                post.caption = p.caption.clone();
+                for c in &threads {
+                    let thread = thread_item(c, p.url.as_deref());
+                    if let Some(w) = pk_cli_social::unanswered(&thread) {
+                        report.unanswered.push(Waiting::new(&post, &thread, w));
                     }
-                    if let Some(cap) = &p.caption {
-                        m.insert("post".into(), json!(one_line(cap, 80)));
-                    }
-                    m.insert("comment_id".into(), json!(c.comment_id));
-                    m.insert("author".into(), json!(c.author));
-                    if let Some(id) = &c.author_id {
-                        m.insert("author_id".into(), json!(id));
-                    }
-                    m.insert("text".into(), json!(c.text));
-                    if let Some(t) = &c.created_at {
-                        m.insert("created_at".into(), json!(t));
-                    }
-                    m.insert("replies_cut".into(), json!(thread_cut));
-                    items.push(Value::Object(m));
                 }
             }
             // An account-wide refusal ends the run; one post's failure is
             // reported beside the rest.
             Err(e) if e.is_auth() || e.reason() == Some(social::THROTTLED) => return Err(e),
-            Err(e) => failed.push(json!({"post_id": p.id, "error": e.message()})),
+            Err(e) => report.failed_posts.push(FailedPost {
+                post_id: p.id.clone(),
+                error: e.message().to_string(),
+            }),
         }
     }
-    let dto = json!({
-        "posts_checked": posts.len(),
-        "unanswered": items,
-        "truncated": !cut_posts.is_empty(),
-        "cut_posts": cut_posts,
-        "failed_posts": failed,
-    });
+    report.truncated = !report.cut_posts.is_empty();
+    let dto = serde_json::to_value(&report)
+        .map_err(|e| CliError::Upstream(format!("could not write the report: {e}")))?;
     output::emit(ctx.json(), "comment-unanswered", dto, |v| {
         let list = v["unanswered"].as_array().cloned().unwrap_or_default();
         if list.is_empty() {
@@ -482,34 +468,6 @@ pub struct Comment {
     pub replies_cut: bool,
 }
 
-/// What waits for an answer in each thread: a comment by someone else with
-/// no reply of the account's after it, or the last thing someone else said
-/// after the account's reply. The rule `pixoo community unanswered` uses.
-pub fn unanswered(comments: &[Comment]) -> Vec<&Comment> {
-    comments
-        .iter()
-        .filter_map(|c| {
-            let mut waiting = (!c.yours).then_some(c);
-            for r in &c.replies {
-                waiting = if r.yours { None } else { Some(r) };
-            }
-            waiting
-        })
-        .collect()
-}
-
-/// The account's first reply after `comment_id` in its thread.
-pub fn our_reply<'a>(comments: &'a [Comment], comment_id: &str) -> Option<&'a Comment> {
-    comments.iter().find_map(|c| {
-        let after = if c.comment_id == comment_id {
-            0
-        } else {
-            c.replies.iter().position(|r| r.comment_id == comment_id)? + 1
-        };
-        c.replies[after..].iter().find(|r| r.yours)
-    })
-}
-
 /// A reply of the account's with this text after `comment_id` in its
 /// thread: sending it again would post it twice.
 pub fn same_reply<'a>(
@@ -530,72 +488,37 @@ pub fn same_reply<'a>(
     })
 }
 
-/// The thread's root comment for `comment_id`: TikTok replies attach to
-/// the top-level comment.
-pub fn thread_root<'a>(comments: &'a [Comment], comment_id: &str) -> Option<&'a Comment> {
-    comments.iter().find(|c| {
-        c.comment_id == comment_id || c.replies.iter().any(|r| r.comment_id == comment_id)
-    })
+/// A thread as a `comment/v1` item (social/v1), with `answered` and
+/// `our_reply` filled by the profile's rule (`pk_cli_social::mark_answered`).
+pub fn thread_item(c: &Comment, post_url: Option<&str>) -> pk_cli_social::Comment {
+    let mut thread = to_social(c, post_url);
+    mark_answered(&mut thread);
+    thread
 }
 
-/// A comment as a `comment/v1` item (social/v1).
-pub fn comment_item(c: &Comment, thread: &[Comment], post_url: Option<&str>) -> Value {
-    let mut m = Map::new();
-    m.insert("platform".into(), json!(PLATFORM));
-    m.insert("post_id".into(), json!(c.post_id));
-    m.insert("comment_id".into(), json!(c.comment_id));
-    m.insert("author".into(), json!(c.author));
-    if let Some(a) = &c.author_id {
-        m.insert("author_id".into(), json!(a));
-    }
+/// A comment and its replies in the profile's shape. TikTok's extras
+/// (`author_handle`, `hidden`, `parent_id`) ride along.
+fn to_social(c: &Comment, post_url: Option<&str>) -> pk_cli_social::Comment {
+    let mut s =
+        pk_cli_social::Comment::new(PLATFORM, &c.post_id, &c.comment_id, &c.author, &c.text);
+    s.author_id = c.author_id.clone();
+    s.created_at = c.created_at.clone();
+    s.likes = c.likes;
+    s.yours = c.yours;
+    s.we_liked = c.we_liked;
+    s.url = post_url.map(str::to_string);
+    s.replies = c.replies.iter().map(|r| to_social(r, post_url)).collect();
+    s.replies_cut = c.replies_cut;
     if let Some(h) = &c.author_handle {
-        m.insert("author_handle".into(), json!(h));
-    }
-    m.insert("text".into(), json!(c.text));
-    if let Some(t) = &c.created_at {
-        m.insert("created_at".into(), json!(t));
-    }
-    if let Some(l) = c.likes {
-        m.insert("likes".into(), json!(l));
-    }
-    m.insert("yours".into(), json!(c.yours));
-    if let Some(u) = post_url {
-        m.insert("url".into(), json!(u));
-    }
-    if !c.yours {
-        let ours = our_reply(thread, &c.comment_id);
-        m.insert("answered".into(), json!(ours.is_some()));
-        if let Some(r) = ours {
-            let mut o = Map::new();
-            o.insert("comment_id".into(), json!(r.comment_id));
-            o.insert("text".into(), json!(r.text));
-            if let Some(t) = &r.created_at {
-                o.insert("created_at".into(), json!(t));
-            }
-            m.insert("our_reply".into(), Value::Object(o));
-        }
-    }
-    if let Some(w) = c.we_liked {
-        m.insert("we_liked".into(), json!(w));
-    }
-    if !c.replies.is_empty() || c.replies_cut {
-        let replies: Vec<Value> = c
-            .replies
-            .iter()
-            .map(|r| comment_item(r, thread, post_url))
-            .collect();
-        m.insert("replies".into(), json!(replies));
-    }
-    if c.replies_cut {
-        m.insert("replies_cut".into(), json!(true));
+        s.extra.insert("author_handle".into(), json!(h));
     }
     if c.hidden {
-        m.insert("hidden".into(), json!(true));
+        s.extra.insert("hidden".into(), json!(true));
     }
     if let Some(p) = &c.parent_id {
-        m.insert("parent_id".into(), json!(p));
+        s.extra.insert("parent_id".into(), json!(p));
     }
-    Value::Object(m)
+    s
 }
 
 /// The reply's text, checked against TikTok's limit.
@@ -617,12 +540,12 @@ pub fn check_reply(text: &str) -> Result<&str, CliError> {
 pub const MAX_REPLY_CHARS: usize = 1200;
 
 /// For people: one line per comment.
-pub fn line(c: &Value) -> String {
+pub fn line(c: &pk_cli_social::Comment) -> String {
     format!(
         "{}  {}: {}",
-        c["comment_id"].as_str().unwrap_or("-"),
-        one_line(c["author"].as_str().unwrap_or(""), 30),
-        one_line(c["text"].as_str().unwrap_or(""), 120)
+        c.comment_id,
+        one_line(&c.author, 30),
+        one_line(&c.text, 120)
     )
 }
 
@@ -676,24 +599,40 @@ mod tests {
                 ],
             ),
         ];
-        let ids: Vec<&str> = unanswered(&thread)
+        let items: Vec<pk_cli_social::Comment> =
+            thread.iter().map(|c| thread_item(c, None)).collect();
+        let ids: Vec<&str> = items
             .iter()
+            .filter_map(pk_cli_social::unanswered)
             .map(|c| c.comment_id.as_str())
             .collect();
         assert_eq!(ids, vec!["2", "42"]);
-        assert_eq!(our_reply(&thread, "1").unwrap().comment_id, "11");
-        assert!(our_reply(&thread, "2").is_none());
+        assert_eq!(items[1].answered, Some(false));
         assert_eq!(
             same_reply(&thread, "1", " thank you! ").unwrap().comment_id,
             "11"
         );
         assert!(same_reply(&thread, "42", "merry christmas").is_none());
-        assert_eq!(thread_root(&thread, "42").unwrap().comment_id, "4");
-        let item = comment_item(&thread[0], &thread, None);
+        let item = serde_json::to_value(&items[0]).unwrap();
         assert_eq!(item["answered"], true);
         assert_eq!(item["our_reply"]["comment_id"], "11");
         assert_eq!(item["replies"][0]["yours"], true);
         assert!(item["replies"][0].get("answered").is_none());
+        assert!(item.get("likes").is_some());
+    }
+
+    #[test]
+    fn a_cut_thread_without_our_reply_is_not_called_unanswered() {
+        let mut root = c("5", false, "first", vec![c("51", false, "second", vec![])]);
+        root.replies_cut = true;
+        root.likes = None;
+        let item = serde_json::to_value(thread_item(&root, None)).unwrap();
+        // Ours may be among the replies TikTok did not send.
+        assert!(item.get("answered").is_none());
+        assert!(item["replies"][0].get("answered").is_none());
+        assert_eq!(item["replies_cut"], true);
+        // A count TikTok did not report is null, never left out.
+        assert_eq!(item["likes"], Value::Null);
     }
 
     #[test]

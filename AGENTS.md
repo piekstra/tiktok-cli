@@ -4,7 +4,11 @@
 as a draft), lists posts and counts (Display API), and reads and answers
 comments on the account's own posts (TikTok's Social MCP server). Rust, on
 cli-common (`pk-cli-*`), pinned to a tag. Conforms to piekstra-cli/1 and
-emits the `social/v1` profile's DTOs.
+emits the `social/v1` profile's DTOs. Comments are built as
+`pk_cli_social::Comment`, so `answered`, `our_reply` and what waits come from
+the crate's `mark_answered` and `unanswered`, the rule every platform shares.
+`tests/e2e.rs` reads every social document through the crate's types, as
+creator-portal does, and fails on a `null` anywhere but a count.
 
 ## Layout
 
@@ -14,7 +18,7 @@ emits the `social/v1` profile's DTOs.
 | `src/commands/mod.rs` | Dispatch, `Ctx` (config, vault, lock, hosts, both sessions) |
 | `src/commands/auth.rs` | `auth *`: the Login Kit sign-in, the comments sign-in (dynamic registration), status, logout, the app's credentials |
 | `src/commands/posts.rs` | `posts create\|status\|list\|get`: the plan, creator_info checks, the chunked upload, the status poll |
-| `src/commands/comments.rs` | `comments list\|unanswered\|reply`: threads, the unanswered rule, the reply and its read-back |
+| `src/commands/comments.rs` | `comments list\|unanswered\|reply`: threads read from TikTok, turned into the profile's comments, the reply and its read-back |
 | `src/commands/account.rs` | `account`, `accounts list` |
 | `src/commands/social.rs` | `social tools\|call`: the MCP server, read-only |
 | `src/client.rs` | `Session`: the Login Kit token, renewal under the lock, the `{data, error}` envelope, errors to exit codes |

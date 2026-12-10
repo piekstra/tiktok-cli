@@ -12,8 +12,55 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Command as StdCommand, Stdio};
 
 use assert_cmd::Command;
+use pk_cli_social::{
+    Account, Comment, CommentReply, Document, Paged, Post, PostCreate, Unanswered,
+};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use support::Mock;
+
+/// The counts social/v1 emits as `null` when TikTok does not report them.
+const COUNTS: [&str; 8] = [
+    "views",
+    "likes",
+    "comments",
+    "shares",
+    "saves",
+    "followers",
+    "following",
+    "posts",
+];
+
+/// A social/v1 document reads into the profile's type, as creator-portal
+/// reads it, and writes back unchanged: a required field missing or an
+/// optional one sent as `null` fails here. Nothing but a count is `null`,
+/// TikTok's extras included.
+fn conforms<T: Serialize + DeserializeOwned>(doc: &Value, schema: &str) -> T {
+    let typed: T = pk_cli_social::read(doc, schema).unwrap_or_else(|e| panic!("{schema}: {e}"));
+    assert_eq!(
+        &serde_json::to_value(&typed).unwrap(),
+        doc,
+        "{schema} must write back unchanged"
+    );
+    no_null_but_counts(doc, schema);
+    typed
+}
+
+fn no_null_but_counts(v: &Value, at: &str) {
+    match v {
+        Value::Object(m) => {
+            for (k, x) in m {
+                assert!(
+                    !x.is_null() || COUNTS.contains(&k.as_str()),
+                    "{at}.{k} is null"
+                );
+                no_null_but_counts(x, &format!("{at}.{k}"));
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| no_null_but_counts(x, at)),
+        _ => {}
+    }
+}
 
 const SERVICE: &str = "piekstra.tiktok.hermetic-tests";
 
@@ -176,9 +223,10 @@ fn a_sign_in_stores_the_session_and_the_account() {
     assert_eq!(account["handle"], "pixel.example");
     assert_eq!(account["followers"], 120);
     assert_eq!(account["posting"]["can_post"], true);
+    conforms::<Document<Account>>(&account, "account/v1");
     let accounts = env.json(&["accounts", "list"]);
-    assert_eq!(accounts["schema"], "account-list/v1");
-    assert_eq!(accounts["items"].as_array().unwrap().len(), 1);
+    let accounts: Paged<Account> = conforms(&accounts, "account-list/v1");
+    assert_eq!(accounts.items.len(), 1);
 }
 
 #[test]
@@ -197,8 +245,11 @@ fn a_direct_post_uploads_in_chunks_and_reports_the_post() {
         "--allow-comment",
         "--force",
     ]);
-    assert_eq!(post["schema"], "post-create/v1");
-    assert_eq!(post["status"], "published");
+    let created: PostCreate = conforms(&post, "post-create/v1");
+    assert_eq!(
+        (created.status.as_str(), created.dry_run),
+        ("published", false)
+    );
     assert_eq!(post["id"], "7000000000000000001");
     assert_eq!(
         post["url"],
@@ -237,6 +288,7 @@ fn a_direct_post_uploads_in_chunks_and_reports_the_post() {
     assert!(e["error"]["message"].as_str().unwrap().contains("--again"));
     let status = env.json(&["posts", "status", "--video", video]);
     assert_eq!(status["status"], "published");
+    conforms::<PostCreate>(&status, "post-create/v1");
 }
 
 #[test]
@@ -253,6 +305,7 @@ fn a_draft_goes_to_the_inbox_without_a_caption() {
         "--force",
     ]);
     assert_eq!(post["status"], "draft");
+    conforms::<PostCreate>(&post, "post-create/v1");
     assert_eq!(post["mode"], "draft");
     assert_eq!(post["caption"], "Snow #pixelart");
     let bodies = env.mock.state.lock().unwrap().bodies.clone();
@@ -278,8 +331,8 @@ fn a_dry_run_reads_but_sends_nothing() {
         "only-me",
         "--dry-run",
     ]);
-    assert_eq!(plan["dry_run"], true);
-    assert_eq!(plan["status"], "dry_run");
+    let plan: PostCreate = conforms(&plan, "post-create/v1");
+    assert_eq!((plan.status.as_str(), plan.dry_run), ("dry_run", true));
     assert!(!env
         .mock
         .requests()
@@ -311,7 +364,7 @@ fn a_capped_account_is_refused_before_any_upload() {
 fn posts_list_in_the_shared_shape_with_the_public_only_warning() {
     let env = Env::signed_in();
     let list = env.json(&["posts", "list"]);
-    assert_eq!(list["schema"], "post-list/v1");
+    conforms::<Paged<Post>>(&list, "post-list/v1");
     let first = &list["items"][0];
     assert_eq!(first["platform"], "tiktok");
     assert_eq!(first["views"], 1200);
@@ -320,7 +373,7 @@ fn posts_list_in_the_shared_shape_with_the_public_only_warning() {
     let since = env.json(&["posts", "list", "--since", "2027-01-15"]);
     assert_eq!(since["items"].as_array().unwrap().len(), 1);
     let one = env.json(&["posts", "get", "7000000000000000002"]);
-    assert_eq!(one["schema"], "post/v1");
+    conforms::<Document<Post>>(&one, "post/v1");
     assert_eq!(one["id"], "7000000000000000002");
     env.fails(&["posts", "get", "7000000000000000009"], 4);
 }
@@ -374,7 +427,7 @@ fn comments_need_their_own_sign_in() {
 fn comments_list_threads_in_the_shared_shape() {
     let env = comments_signed_in();
     let list = env.json(&["comments", "list", "7000000000000000001"]);
-    assert_eq!(list["schema"], "comment-list/v1");
+    conforms::<Paged<Comment>>(&list, "comment-list/v1");
     let first = &list["items"][0];
     assert_eq!(first["platform"], "tiktok");
     assert_eq!(first["post_id"], "7000000000000000001");
@@ -393,7 +446,7 @@ fn comments_list_threads_in_the_shared_shape() {
 fn unanswered_then_reply_then_nothing_waits() {
     let env = comments_signed_in();
     let waiting = env.json(&["comments", "unanswered"]);
-    assert_eq!(waiting["schema"], "comment-unanswered/v1");
+    conforms::<Unanswered>(&waiting, "comment-unanswered/v1");
     assert_eq!(waiting["posts_checked"], 2);
     let items = waiting["unanswered"].as_array().unwrap();
     assert_eq!(items.len(), 1);
@@ -413,6 +466,7 @@ fn unanswered_then_reply_then_nothing_waits() {
         "--dry-run",
     ]);
     assert_eq!(dry["dry_run"], true);
+    conforms::<CommentReply>(&dry, "comment-reply/v1");
     assert!(env.mock.state.lock().unwrap().created.is_empty());
 
     // Non-interactive without --force: exit 6, nothing sent.
@@ -439,7 +493,7 @@ fn unanswered_then_reply_then_nothing_waits() {
         "7000000000000000001",
         "--force",
     ]);
-    assert_eq!(sent["schema"], "comment-reply/v1");
+    conforms::<CommentReply>(&sent, "comment-reply/v1");
     assert_eq!(sent["reply_id"], "7100000000000000100");
     assert_eq!(sent["verified"], true);
     let after = env.json(&["comments", "unanswered"]);
@@ -455,6 +509,7 @@ fn unanswered_then_reply_then_nothing_waits() {
         "--force",
     ]);
     assert_eq!(again["already"], true);
+    conforms::<CommentReply>(&again, "comment-reply/v1");
     assert_eq!(env.mock.state.lock().unwrap().created.len(), 1);
 }
 

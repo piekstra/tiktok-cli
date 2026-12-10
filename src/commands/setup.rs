@@ -10,9 +10,6 @@ use crate::{tiktok, BIN, REPO};
 
 pub const DEVELOPER_PORTAL: &str = "https://developers.tiktok.com/apps";
 
-/// The social profile tiktok's posts, comments and account follow.
-pub const SOCIAL_PROFILE: &str = "social/v1";
-
 pub fn registration(ctx: &Ctx) -> Result<(), CliError> {
     let cfg = ctx.config()?;
     let port = cfg.port();
@@ -83,7 +80,7 @@ pub fn info(ctx: &Ctx) -> Result<(), CliError> {
             "auth", "account", "accounts", "posts", "comments", "social", "api", "config",
         ],
     )
-    .with_profiles(&[SOCIAL_PROFILE])
+    .with_profiles(&[pk_cli_social::PROFILE])
     .with_build(pk_cli_core::build_info!());
     let mut v = to_json(&info)?;
     // Whether this install has its app. A config that does not read has
