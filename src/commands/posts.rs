@@ -264,7 +264,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
         "video": file_name,
         "mode": plan.mode(),
         "privacy": plan.privacy,
-        "account": nickname,
+        "creator_nickname": nickname,
         "username": username,
         "bytes": video.size,
         "duration_secs": video.duration_secs,
@@ -356,15 +356,15 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
 
 fn prompt_text(dto: &Value, plan: &Plan) -> String {
     let mut lines = Vec::new();
-    let account = dto["account"].as_str().unwrap_or("-");
+    let creator = dto["creator_nickname"].as_str().unwrap_or("-");
     if plan.draft {
         lines.push(format!(
-            "Send {} to the TikTok inbox of {account} as a draft, to post from the app?",
+            "Send {} to the TikTok inbox of {creator} as a draft, to post from the app?",
             dto["video"].as_str().unwrap_or("the video")
         ));
     } else {
         lines.push(format!(
-            "Post {} to TikTok as {account}, visible to {}; comments {}, duets {}, stitches {}?",
+            "Post {} to TikTok as {creator}, visible to {}; comments {}, duets {}, stitches {}?",
             dto["video"].as_str().unwrap_or("the video"),
             tiktok::privacy_short(plan.privacy.unwrap_or("-")),
             on_off(plan.allow_comment),
@@ -392,13 +392,13 @@ fn on_off(b: bool) -> &'static str {
 
 fn render_plan(v: &Value, dry: bool) {
     let video = v["video"].as_str().unwrap_or("-");
-    let account = v["account"].as_str().unwrap_or("-");
+    let creator = v["creator_nickname"].as_str().unwrap_or("-");
     if dry {
         if v["mode"] == "draft" {
-            println!("would send {video} to the TikTok inbox of {account} as a draft");
+            println!("would send {video} to the TikTok inbox of {creator} as a draft");
         } else {
             println!(
-                "would post {video} as {account}, visible to {}",
+                "would post {video} as {creator}, visible to {}",
                 tiktok::privacy_short(v["privacy"].as_str().unwrap_or("-"))
             );
         }
@@ -414,7 +414,7 @@ fn render_plan(v: &Value, dry: bool) {
         ),
         "draft" => {
             println!(
-                "sent to the TikTok inbox of {account}: open the notification in the app to post it \
+                "sent to the TikTok inbox of {creator}: open the notification in the app to post it \
                  (publish id {publish_id})"
             );
             if let Some(c) = v["caption"].as_str() {

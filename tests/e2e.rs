@@ -333,6 +333,8 @@ fn a_dry_run_reads_but_sends_nothing() {
     ]);
     let plan: PostCreate = conforms(&plan, "post-create/v1");
     assert_eq!((plan.status.as_str(), plan.dry_run), ("dry_run", true));
+    // The account it would post to, as TikTok names it.
+    assert!(plan.extra["creator_nickname"].is_string());
     assert!(!env
         .mock
         .requests()
