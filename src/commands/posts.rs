@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use pk_cli_core::transport::{HttpRequest, Transport};
 use pk_cli_core::{block_on, confirm, output, CliError, Paged, Reason};
+use pk_cli_social::{platform, status};
 use serde_json::{json, Map, Value};
 
 use super::{one_line, Ctx};
@@ -14,7 +15,7 @@ use crate::history::{self, Record};
 use crate::media::{self, ChunkPlan, Video};
 use crate::{now, tiktok, BIN};
 
-pub const PLATFORM: &str = "tiktok";
+pub const PLATFORM: &str = platform::TIKTOK;
 
 /// The video fields `posts list` and `posts get` ask for.
 pub const VIDEO_FIELDS: &str = "id,create_time,title,video_description,duration,cover_image_url,share_url,embed_link,like_count,comment_count,share_count,view_count";
@@ -255,7 +256,9 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
         .unwrap_or_default();
     let mut dto = json!({
         "platform": PLATFORM,
-        "status": "dry_run",
+        // `dry_run` exactly when the status says so; a real post is
+        // processing until TikTok reports otherwise.
+        "status": if a.dry_run { status::DRY_RUN } else { status::PROCESSING },
         "dry_run": a.dry_run,
         "caption": plan.caption,
         "video": file_name,
@@ -270,6 +273,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
     if let Some(label) = tiktok::commercial_label(plan.your_brand, plan.branded_content) {
         dto["label"] = json!(label);
     }
+    drop_nulls(&mut dto);
     if a.dry_run {
         dto["request"] = body;
         output::emit(ctx.json(), "post-create", dto, |v| render_plan(v, true));
@@ -312,7 +316,6 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
     };
     history.put(&record)?;
     dto["publish_id"] = json!(publish_id);
-    dto["dry_run"] = json!(false);
 
     upload(
         session.transport(),
@@ -535,6 +538,14 @@ pub fn post_ids(d: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// social/v1 omits what is not known rather than sending `null`: a draft
+/// has no privacy, a video whose length could not be read no duration.
+fn drop_nulls(dto: &mut Value) {
+    if let Some(m) = dto.as_object_mut() {
+        m.retain(|_, v| !v.is_null());
+    }
+}
+
 /// What a status read means for `post-create/v1`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
@@ -591,22 +602,24 @@ pub fn outcome(d: &Value, record: &Record, username: Option<&str>) -> Result<Out
             });
         }
         "SEND_TO_USER_INBOX" => mk(
-            "draft",
+            status::DRAFT,
             None,
             Some("open the TikTok app's inbox notification to finish the post"),
         ),
-        "PUBLISH_COMPLETE" if !ids.is_empty() => mk("published", ids.into_iter().next(), None),
+        "PUBLISH_COMPLETE" if !ids.is_empty() => {
+            mk(status::PUBLISHED, ids.into_iter().next(), None)
+        }
         "PUBLISH_COMPLETE" if record.privacy.as_deref() == Some("SELF_ONLY") => mk(
-            "private",
+            status::PRIVATE,
             None,
             Some("posted as only-me; TikTok gives a private post no id or address"),
         ),
         "PUBLISH_COMPLETE" => mk(
-            "processing",
+            status::PROCESSING,
             None,
             Some("posted; TikTok gives the id once moderation passes, usually within a minute"),
         ),
-        _ => mk("processing", None, None),
+        _ => mk(status::PROCESSING, None, None),
     })
 }
 
@@ -655,6 +668,7 @@ fn status(ctx: &Ctx, a: &StatusCmdArgs) -> Result<(), CliError> {
     if let Some(b) = d["uploaded_bytes"].as_u64() {
         dto["uploaded_bytes"] = json!(b);
     }
+    drop_nulls(&mut dto);
     match o {
         Ok(o) => {
             o.apply(&mut dto);
