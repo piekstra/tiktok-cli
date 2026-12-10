@@ -34,7 +34,10 @@ creates neither. In order:
 4. **Redirect URI** under Login Kit, Desktop: `http://127.0.0.1:53690/callback`.
    `http://127.0.0.1:*/callback` matches any port.
 5. **Scopes:** `user.info.basic`, `user.info.profile`, `user.info.stats`,
-   `video.list`, `video.upload`, `video.publish`.
+   `video.list`, `video.upload`, and `video.publish` if Direct Post is on.
+   An app without Direct Post leaves `video.publish` out; then run
+   `tiktok config set scopes user.info.basic,user.info.profile,user.info.stats,video.list,video.upload`
+   once, because tiktok asks for all six by default.
 6. **Sandbox.** Switch the app to Sandbox, Create Sandbox, Apply changes,
    and add the TikTok account from step 1 under **Target users**. A sandbox
    needs no app review and serves up to 10 accounts the owner manages.
