@@ -1,0 +1,15 @@
+{
+  "client_id": "synthetic-client-000001",
+  "client_name": "tiktok-cli",
+  "redirect_uris": [
+    "http://127.0.0.1:53690/callback"
+  ],
+  "token_endpoint_auth_method": "none",
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ]
+}

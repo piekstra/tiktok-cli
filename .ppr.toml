@@ -1,0 +1,15 @@
+# Publication rules for this public repository, read by ppr: the global
+# pre-commit and commit-msg hooks on the owner's machine, and `ppr check`
+# before a pull request. CI runs gitleaks.
+visibility = "public"
+
+[rules]
+email = "high"                 # placeholder domains only (example.com)
+claude-session-link = "critical"
+ai-attribution = "high"        # Claude co-author and session trailers stay off
+
+[[pattern]]
+id = "tiktok-access-token"
+regex = '(act|rft)\.[A-Za-z0-9!*_-]{30,}'
+severity = "critical"
+message = "a TikTok access or refresh token"

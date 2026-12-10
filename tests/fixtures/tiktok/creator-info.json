@@ -1,0 +1,17 @@
+{
+  "data": {
+    "creator_avatar_url": "https://p16-sign.tiktokcdn-us.example/avatar.jpeg",
+    "creator_username": "pixel.example",
+    "creator_nickname": "Pixel Example",
+    "privacy_level_options": ["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "SELF_ONLY"],
+    "comment_disabled": false,
+    "duet_disabled": false,
+    "stitch_disabled": true,
+    "max_video_post_duration_sec": 600
+  },
+  "error": {
+    "code": "ok",
+    "message": "",
+    "log_id": "00000000000000000000000000000005"
+  }
+}

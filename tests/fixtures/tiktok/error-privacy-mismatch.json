@@ -1,0 +1,8 @@
+{
+  "data": {},
+  "error": {
+    "code": "privacy_level_option_mismatch",
+    "message": "privacy_level is not among the options of the creator.",
+    "log_id": "00000000000000000000000000000004"
+  }
+}

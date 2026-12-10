@@ -1,0 +1,11 @@
+{
+  "data": {
+    "publish_id": "v_pub_file~v2-1.000000000000000001",
+    "upload_url": "https://open-upload.tiktokapis.example/video/?upload_id=000001&upload_token=synthetic"
+  },
+  "error": {
+    "code": "ok",
+    "message": "",
+    "log_id": "00000000000000000000000000000007"
+  }
+}

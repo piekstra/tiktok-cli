@@ -1,0 +1,512 @@
+//! The whole binary against the TikTok on 127.0.0.1 (`tests/support`): both
+//! sign-ins through the loopback redirect, posting directly and as a draft
+//! with the chunked upload, status, the post list, comments, unanswered
+//! comments and a reply, renewal and logout. Offline; the vault's key is a
+//! test file.
+
+mod support;
+mod support_bin;
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Command as StdCommand, Stdio};
+
+use assert_cmd::Command;
+use serde_json::Value;
+use support::Mock;
+
+const SERVICE: &str = "piekstra.tiktok.hermetic-tests";
+
+struct Env {
+    mock: Mock,
+    config: std::path::PathBuf,
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+impl Env {
+    fn new() -> Env {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let config = std::env::temp_dir().join(format!(
+            "tiktok-e2e-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&config);
+        std::fs::create_dir_all(&config).unwrap();
+        let env = Env {
+            mock: Mock::start(),
+            config,
+        };
+        env.tt()
+            .args(["config", "set", "port", &free_port().to_string()])
+            .assert()
+            .success();
+        env
+    }
+
+    fn vars(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("TIKTOK_KEYCHAIN_SERVICE", SERVICE.into()),
+            ("XDG_CONFIG_HOME", self.config.display().to_string()),
+            ("TIKTOK_TEST_ROOT", self.mock.root.clone()),
+        ]
+    }
+
+    fn tt(&self) -> Command {
+        let mut cmd = support_bin::command();
+        for (k, v) in self.vars() {
+            cmd.env(k, v);
+        }
+        cmd.env_remove("TIKTOK_CONFIG");
+        cmd
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.tt().args(args).arg("--json").assert().success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    }
+
+    fn fails(&self, args: &[&str], code: i32) -> Value {
+        let out = self.tt().args(args).arg("--json").assert().code(code);
+        serde_json::from_slice(&out.get_output().stdout).unwrap_or(Value::Null)
+    }
+
+    /// `auth login [extra]`, answering TikTok's redirect the way the
+    /// browser would: the printed address's `state`, and the code.
+    fn sign_in(&self, extra: &[&str]) -> Value {
+        let mut cmd = StdCommand::new(support_bin::path());
+        for (k, v) in self.vars() {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
+            .args(["auth", "login", "--no-browser", "--json"])
+            .args(extra)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let mut lines = BufReader::new(stderr).lines();
+        let url = lines
+            .by_ref()
+            .map_while(Result::ok)
+            .find(|l| l.starts_with("http"))
+            .expect("the sign-in address on stderr");
+        let query = url.split_once('?').unwrap().1;
+        let param = |name: &str| {
+            query
+                .split('&')
+                .find_map(|p| p.strip_prefix(&format!("{name}=")))
+                .map(support::decode)
+                .unwrap()
+        };
+        let redirect = param("redirect_uri");
+        let state = param("state");
+        let target = redirect.strip_prefix("http://").unwrap();
+        let (host, path) = target.split_once('/').unwrap();
+        let mut s = TcpStream::connect(host).unwrap();
+        write!(
+            s,
+            "GET /{path}?code={}&state={state} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n",
+            support::CODE
+        )
+        .unwrap();
+        let mut page = String::new();
+        let _ = s.read_to_string(&mut page);
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "login failed: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn with_client(self) -> Env {
+        self.tt()
+            .args([
+                "auth",
+                "set-client",
+                "--client-key",
+                "awexamplekey0001",
+                "--stdin",
+            ])
+            .write_stdin("synthetic-client-secret\n")
+            .assert()
+            .success();
+        self
+    }
+
+    fn signed_in() -> Env {
+        let env = Env::new().with_client();
+        let login = env.sign_in(&[]);
+        assert_eq!(login["schema"], "auth-login/v1");
+        env
+    }
+
+    fn video(&self, bytes: usize) -> std::path::PathBuf {
+        let p = self.config.join(format!("clip-{bytes}.mp4"));
+        let mut data = vec![0u8; bytes];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i % 251) as u8;
+        }
+        std::fs::write(&p, data).unwrap();
+        p
+    }
+}
+
+#[test]
+fn a_sign_in_stores_the_session_and_the_account() {
+    let env = Env::signed_in();
+    let status = env.json(&["auth", "status", "--check"]);
+    assert_eq!(status["authenticated"], true);
+    assert_eq!(status["posting"]["session_valid"], true);
+    assert_eq!(status["username"], "pixel.example");
+    assert_eq!(status["comments"]["signed_in"], false);
+    let account = env.json(&["account"]);
+    assert_eq!(account["schema"], "account/v1");
+    assert_eq!(account["handle"], "pixel.example");
+    assert_eq!(account["followers"], 120);
+    assert_eq!(account["posting"]["can_post"], true);
+    let accounts = env.json(&["accounts", "list"]);
+    assert_eq!(accounts["schema"], "account-list/v1");
+    assert_eq!(accounts["items"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_direct_post_uploads_in_chunks_and_reports_the_post() {
+    let env = Env::signed_in();
+    let video = env.video(70_000_000);
+    let video = video.to_str().unwrap();
+    let post = env.json(&[
+        "posts",
+        "create",
+        video,
+        "--caption",
+        "Aurora #pixelart",
+        "--privacy",
+        "everyone",
+        "--allow-comment",
+        "--force",
+    ]);
+    assert_eq!(post["schema"], "post-create/v1");
+    assert_eq!(post["status"], "published");
+    assert_eq!(post["id"], "7000000000000000001");
+    assert_eq!(
+        post["url"],
+        "https://www.tiktok.com/@pixel.example/video/7000000000000000001"
+    );
+    let ranges = env.mock.state.lock().unwrap().ranges.clone();
+    assert_eq!(ranges.len(), 7, "{ranges:?}");
+    assert_eq!(ranges[0], "bytes 0-9999999/70000000");
+    assert_eq!(
+        ranges[6],
+        format!("bytes {}-{}/{}", 60_000_000, 70_000_000 - 1, 70_000_000)
+    );
+    let bodies = env.mock.state.lock().unwrap().bodies.clone();
+    let (_, init) = bodies
+        .iter()
+        .find(|(l, _)| l.ends_with("/v2/post/publish/video/init/"))
+        .unwrap();
+    assert_eq!(init["post_info"]["title"], "Aurora #pixelart");
+    assert_eq!(init["post_info"]["privacy_level"], "PUBLIC_TO_EVERYONE");
+    assert_eq!(init["source_info"]["total_chunk_count"], 7);
+
+    // The same file again is refused unless --again.
+    let e = env.fails(
+        &[
+            "posts",
+            "create",
+            video,
+            "--caption",
+            "x",
+            "--privacy",
+            "everyone",
+            "--force",
+        ],
+        2,
+    );
+    assert!(e["error"]["message"].as_str().unwrap().contains("--again"));
+    let status = env.json(&["posts", "status", "--video", video]);
+    assert_eq!(status["status"], "published");
+}
+
+#[test]
+fn a_draft_goes_to_the_inbox_without_a_caption() {
+    let env = Env::signed_in();
+    let video = env.video(1_000_000);
+    let post = env.json(&[
+        "posts",
+        "create",
+        video.to_str().unwrap(),
+        "--caption",
+        "Snow #pixelart",
+        "--draft",
+        "--force",
+    ]);
+    assert_eq!(post["status"], "draft");
+    assert_eq!(post["mode"], "draft");
+    assert_eq!(post["caption"], "Snow #pixelart");
+    let bodies = env.mock.state.lock().unwrap().bodies.clone();
+    let (_, init) = bodies
+        .iter()
+        .find(|(l, _)| l.ends_with("/inbox/video/init/"))
+        .unwrap();
+    assert!(init.get("post_info").is_none());
+    assert_eq!(init["source_info"]["total_chunk_count"], 1);
+}
+
+#[test]
+fn a_dry_run_reads_but_sends_nothing() {
+    let env = Env::signed_in();
+    let video = env.video(1_000_000);
+    let plan = env.json(&[
+        "posts",
+        "create",
+        video.to_str().unwrap(),
+        "--caption",
+        "x",
+        "--privacy",
+        "only-me",
+        "--dry-run",
+    ]);
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["status"], "dry_run");
+    assert!(!env
+        .mock
+        .requests()
+        .iter()
+        .any(|r| r.contains("/video/init/") || r.starts_with("PUT")));
+}
+
+#[test]
+fn a_capped_account_is_refused_before_any_upload() {
+    let env = Env::signed_in();
+    env.mock.state.lock().unwrap().capped = true;
+    let video = env.video(1_000_000);
+    let e = env.fails(
+        &[
+            "posts",
+            "create",
+            video.to_str().unwrap(),
+            "--privacy",
+            "only-me",
+            "--force",
+        ],
+        5,
+    );
+    assert_eq!(e["error"]["reason"], "posting_refused");
+    assert!(!env.mock.requests().iter().any(|r| r.starts_with("PUT")));
+}
+
+#[test]
+fn posts_list_in_the_shared_shape_with_the_public_only_warning() {
+    let env = Env::signed_in();
+    let list = env.json(&["posts", "list"]);
+    assert_eq!(list["schema"], "post-list/v1");
+    let first = &list["items"][0];
+    assert_eq!(first["platform"], "tiktok");
+    assert_eq!(first["views"], 1200);
+    assert!(first["saves"].is_null());
+    assert_eq!(list["warnings"][0]["code"], "public-only");
+    let since = env.json(&["posts", "list", "--since", "2027-01-15"]);
+    assert_eq!(since["items"].as_array().unwrap().len(), 1);
+    let one = env.json(&["posts", "get", "7000000000000000002"]);
+    assert_eq!(one["schema"], "post/v1");
+    assert_eq!(one["id"], "7000000000000000002");
+    env.fails(&["posts", "get", "7000000000000000009"], 4);
+}
+
+#[test]
+fn an_expired_token_is_renewed_once_and_stored() {
+    let env = Env::signed_in();
+    env.mock.expire_access();
+    let list = env.json(&["posts", "list"]);
+    assert_eq!(list["items"].as_array().unwrap().len(), 2);
+    assert_eq!(env.mock.state.lock().unwrap().grants, 2);
+    env.json(&["posts", "list"]);
+    assert_eq!(
+        env.mock.state.lock().unwrap().grants,
+        2,
+        "the renewal was stored"
+    );
+}
+
+#[test]
+fn a_refused_refresh_is_exit_3_with_the_sign_in_remedy() {
+    let env = Env::signed_in();
+    env.mock.expire_access();
+    env.mock.state.lock().unwrap().refresh_revoked = true;
+    let e = env.fails(&["posts", "list"], 3);
+    assert!(e["error"]["remedy"]
+        .as_str()
+        .unwrap()
+        .contains("auth login"));
+}
+
+fn comments_signed_in() -> Env {
+    let env = Env::new();
+    let login = env.sign_in(&["--comments"]);
+    assert_eq!(login["for"], "comments");
+    assert_eq!(login["missing_tools"].as_array().unwrap().len(), 0);
+    env
+}
+
+#[test]
+fn comments_need_their_own_sign_in() {
+    let env = Env::signed_in();
+    let e = env.fails(&["comments", "unanswered"], 3);
+    assert!(e["error"]["remedy"]
+        .as_str()
+        .unwrap()
+        .contains("--comments"));
+}
+
+#[test]
+fn comments_list_threads_in_the_shared_shape() {
+    let env = comments_signed_in();
+    let list = env.json(&["comments", "list", "7000000000000000001"]);
+    assert_eq!(list["schema"], "comment-list/v1");
+    let first = &list["items"][0];
+    assert_eq!(first["platform"], "tiktok");
+    assert_eq!(first["post_id"], "7000000000000000001");
+    assert_eq!(first["answered"], true);
+    assert_eq!(first["our_reply"]["comment_id"], "7100000000000000002");
+    assert_eq!(first["we_liked"], true);
+    assert_eq!(first["replies"][0]["yours"], true);
+    assert_eq!(list["items"][1]["answered"], false);
+    // Every tool call named the account the sign-in gave.
+    for (_, args) in env.mock.calls() {
+        assert_eq!(args["business_id"], support::SOCIAL_OPEN_ID);
+    }
+}
+
+#[test]
+fn unanswered_then_reply_then_nothing_waits() {
+    let env = comments_signed_in();
+    let waiting = env.json(&["comments", "unanswered"]);
+    assert_eq!(waiting["schema"], "comment-unanswered/v1");
+    assert_eq!(waiting["posts_checked"], 2);
+    let items = waiting["unanswered"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["comment_id"], "7100000000000000003");
+    assert_eq!(items[0]["author"], "Second Viewer");
+    // The post with no comments was not read.
+    assert!(!env.mock.calls().iter().any(
+        |(n, a)| n == "account_user_comment_list_get" && a["video_id"] == "7000000000000000002"
+    ));
+
+    let dry = env.json(&[
+        "comments",
+        "reply",
+        "7000000000000000001",
+        "7100000000000000003",
+        "Snow is next week.",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["dry_run"], true);
+    assert!(env.mock.state.lock().unwrap().created.is_empty());
+
+    // Non-interactive without --force: exit 6, nothing sent.
+    env.tt()
+        .args([
+            "comments",
+            "reply",
+            "7100000000000000003",
+            "Snow is next week.",
+            "--post",
+            "7000000000000000001",
+            "--json",
+        ])
+        .assert()
+        .code(6);
+    assert!(env.mock.state.lock().unwrap().created.is_empty());
+
+    let sent = env.json(&[
+        "comments",
+        "reply",
+        "7100000000000000003",
+        "Snow is next week.",
+        "--post",
+        "7000000000000000001",
+        "--force",
+    ]);
+    assert_eq!(sent["schema"], "comment-reply/v1");
+    assert_eq!(sent["reply_id"], "7100000000000000100");
+    assert_eq!(sent["verified"], true);
+    let after = env.json(&["comments", "unanswered"]);
+    assert_eq!(after["unanswered"].as_array().unwrap().len(), 0);
+
+    // The same reply again is not sent twice.
+    let again = env.json(&[
+        "comments",
+        "reply",
+        "7000000000000000001",
+        "7100000000000000003",
+        "Snow is next week.",
+        "--force",
+    ]);
+    assert_eq!(again["already"], true);
+    assert_eq!(env.mock.state.lock().unwrap().created.len(), 1);
+}
+
+#[test]
+fn a_reply_to_a_comment_not_on_our_post_is_not_found() {
+    let env = comments_signed_in();
+    env.fails(
+        &[
+            "comments",
+            "reply",
+            "7000000000000000001",
+            "7100000000000000009",
+            "hi",
+            "--force",
+        ],
+        4,
+    );
+    assert!(env.mock.state.lock().unwrap().created.is_empty());
+}
+
+#[test]
+fn social_call_passes_reads_only() {
+    let env = comments_signed_in();
+    let tools = env.json(&["social", "tools"]);
+    assert_eq!(tools["schema"], "social-tools/v1");
+    env.fails(
+        &[
+            "social",
+            "call",
+            "account_user_comment_like_update",
+            "--data",
+            "{}",
+        ],
+        2,
+    );
+    assert!(!env
+        .mock
+        .calls()
+        .iter()
+        .any(|(n, _)| n == "account_user_comment_like_update"));
+}
+
+#[test]
+fn logout_comments_keeps_the_posting_sign_in() {
+    let env = Env::signed_in();
+    env.sign_in(&["--comments"]);
+    let out = env.json(&["auth", "logout", "--comments"]);
+    assert_eq!(out["removed"], serde_json::json!(["comments"]));
+    let status = env.json(&["auth", "status"]);
+    assert_eq!(status["posting"]["signed_in"], true);
+    assert_eq!(status["comments"]["signed_in"], false);
+    let all = env.json(&["auth", "logout"]);
+    assert_eq!(all["removed"], serde_json::json!(["posting"]));
+    env.fails(&["posts", "list"], 3);
+}

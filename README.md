@@ -1,0 +1,151 @@
+# tiktok-cli (`tiktok`)
+
+Post prepared videos to a TikTok account and keep up with the comments on
+them, from the command line. It posts through TikTok's Content Posting API,
+lists posts and their counts through the Display API, and reads and answers
+comments through TikTok's Social MCP server. Every command takes `--json`;
+every write takes `--dry-run`, and asks first unless `--force`. Conforms to
+piekstra-cli spec v1 (cli-common's `DESIGN.md`) and its `social/v1` profile.
+
+Unofficial; not affiliated with or endorsed by TikTok or ByteDance.
+
+## Install
+
+```sh
+make install          # cargo install --locked, then signs the binary
+tiktok auth key       # the first call after an install, with someone at the screen
+```
+
+## Owner checklist
+
+TikTok accounts and developer apps are created by their owner; tiktok
+creates neither. In order:
+
+1. **The TikTok account.** Create it in the TikTok app. Posting as a draft
+   (step 8) works with a public account. Posting directly works only while
+   the account is set to private (see "What TikTok allows").
+2. **A developer account** at https://developers.tiktok.com, signed in as
+   the owner.
+3. **The app.** `tiktok registration` prints these steps with the right
+   values. Manage apps, Connect an app, owner yourself. Then fill in its name,
+   icon, category and description, and choose the platform **Desktop**.
+   Add the products **Login Kit**, **Content Posting API** (switch **Direct
+   Post** on) and **TikTok API** (the Display API).
+4. **Redirect URI** under Login Kit, Desktop: `http://127.0.0.1:53690/callback`.
+   `http://127.0.0.1:*/callback` matches any port.
+5. **Scopes:** `user.info.basic`, `user.info.profile`, `user.info.stats`,
+   `video.list`, `video.upload`, `video.publish`.
+6. **Sandbox.** Switch the app to Sandbox, Create Sandbox, Apply changes,
+   and add the TikTok account from step 1 under **Target users**. A sandbox
+   needs no app review and serves up to 10 accounts the owner manages.
+7. **Credentials into tiktok.** Copy the client key and client secret from
+   the sandbox's Credentials:
+   `tiktok auth set-client --client-key <KEY> --stdin`, with the secret on
+   standard input. Then `tiktok auth login` (TikTok's consent page opens;
+   sign in as the account from step 1 and allow every scope), and
+   `tiktok auth key`.
+8. **A first post, as a draft:**
+   `tiktok posts create first.mp4 --caption-file first.txt --draft`. Open the
+   notification in the TikTok app, paste the caption tiktok printed, choose
+   who sees it, and post. TikTok does not document whether a draft from a
+   sandbox app can be posted publicly. This step answers that: note what the
+   app allowed.
+9. **Comments.** `tiktok auth login --comments` signs in to TikTok's Social
+   MCP server. No developer app is involved; tiktok registers itself there as
+   a client the first time. If the answer lists `missing_tools`, TikTok
+   offers this account no comment tools. Switch the account to a Business
+   account in the TikTok app, or link it to a free TikTok for Business
+   account, then sign in again.
+10. **Only for a production app** (not needed for anything above): a website,
+    a privacy policy, terms of service and demo videos, then app review and
+    the separate Content Posting API audit. TikTok's audit rules list "a
+    utility tool to help upload contents to the account(s) you or your team
+    manages" as not acceptable, so this tool is not expected to pass it.
+    TikTok publishes no audit duration; one vendor write-up (August 2026)
+    says weeks.
+
+## What TikTok allows
+
+| | Unaudited app (sandbox) | Audited app |
+|---|---|---|
+| Direct post (`--privacy`) | `only-me` only, and the account must be private when posting | everyone, friends, followers, only-me |
+| Draft (`--draft`) | to the app's inbox, posted by the owner in the TikTok app | same |
+| Posting accounts per 24 hours | 5 | set by the audit |
+| Direct posts per account per day | about 15, shared with all apps | same |
+| Pending drafts per account | 5 per 24 hours | same |
+
+A post made as only-me gets no id or address from TikTok, and the Display
+API lists public posts only. To make an only-me post public, set the account
+public and then each post to Everyone in the TikTok app.
+
+**The practical route is `--draft`**. tiktok uploads the video to the TikTok
+app's inbox. The owner taps the notification, pastes the caption and posts.
+A draft carries no caption, audience or settings: TikTok's app asks for
+them.
+
+## Scheduling
+
+TikTok's API has no scheduling. `posts create --publish-at` is exit 2 for
+that reason. Whatever keeps the calendar (cron, launchd, a runner) runs
+`tiktok posts create … --force --json` at the time the post should go up;
+with `--draft`, that is when the owner gets the notification.
+`tiktok posts status <PUBLISH_ID>` (or `--video <FILE>`) reads the outcome
+later. A file already sent is refused unless `--again`, so a scheduler that
+retries does not post twice.
+
+## Use
+
+```sh
+tiktok posts create clip.mp4 --caption-file caption.txt --draft
+tiktok posts create clip.mp4 --caption "Aurora #pixelart" --privacy only-me --allow-comment
+tiktok posts create clip.mp4 --caption "…" --privacy everyone --dry-run   # shows the request
+tiktok posts status v_inbox_file~v2.123 --wait
+tiktok posts list --limit 10 --since 2027-01-01
+tiktok posts get 7000000000000000001
+tiktok comments unanswered
+tiktok comments list 7000000000000000001
+tiktok comments reply 7000000000000000001 7100000000000000003 "Snow is next week."
+tiktok account
+```
+
+| Command | What it does |
+|---|---|
+| `auth login [--comments]\|status\|logout\|set-client\|key` | The app, both sign-ins, the Keychain |
+| `registration` | The developer-portal steps, redirect URI and scopes (registration/v1) |
+| `account`, `accounts list` | The signed-in account, its counts, what it may post now (account/v1, account-list/v1) |
+| `posts create <VIDEO>` | Post directly (`--privacy`) or as a draft (`--draft`), with the chunked upload and the status poll (post-create/v1) |
+| `posts status` | A post's outcome by publish id or by file (post-create/v1) |
+| `posts list`, `posts get` | Public posts with views, likes, comments and shares (post-list/v1, post/v1) |
+| `comments list <POST_ID>` | A post's comments, each with its replies (comment-list/v1) |
+| `comments unanswered` | Comments on the newest posts that wait for an answer (comment-unanswered/v1) |
+| `comments reply` | Reply to a comment on one of the account's posts (comment-reply/v1) |
+| `social tools`, `social call` | The Social MCP server's tools, and a call to one that reads |
+| `api` | One request to open.tiktokapis.com as the signed-in account |
+| `config`, `info`, `self-update`, `completions` | The family's standard commands |
+
+Before posting directly, tiktok reads `creator_info`. It shows the account
+it posts as, offers only the privacy levels the account has, keeps switched-off
+interactions off, and checks the video's length. It then states TikTok's
+music declaration, which TikTok's guidelines require. Interactions are off
+unless `--allow-comment`, `--allow-duet` or `--allow-stitch` is given.
+`--your-brand` and `--branded-content` set TikTok's commercial content
+disclosure.
+
+## Comments are other people's words
+
+`comments list` and `comments unanswered` print what others wrote, as data.
+tiktok never acts on it. A reply is written by whoever runs `comments reply`.
+tiktok replies only on the account's own posts. It reads the thread first,
+so a comment not found on one of the account's posts is exit 4. It does not
+send the same reply twice. It follows, likes and comments on nothing else.
+
+## Output and exit codes
+
+One JSON document per run with `--json`, tagged `schema: "<name>/v1"`. Exit
+codes: 0 ok, 2 usage, 3 sign-in, 4 not found, 5 TikTok refused or failed, 6
+confirmation needed (a write without `--force` and no terminal).
+
+## License
+
+Copyright (C) 2026 Caleb Piekstra. Licensed under the GNU Affero General
+Public License, version 3 only (AGPL-3.0-only); see LICENSE.

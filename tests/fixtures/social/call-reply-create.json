@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"code\": 0, \"message\": \"OK\", \"request_id\": \"00000000000000000000000000000101\", \"data\": {\"user_id\": \"u000000000000000000\", \"unique_identifier\": \"pixel.example\", \"profile_image\": \"https://p16-sign.tiktokcdn-us.example/avatar.jpeg\", \"username\": \"pixel.example\", \"display_name\": \"Pixel Example\", \"comment_id\": \"7100000000000000004\", \"parent_comment_id\": \"7100000000000000003\", \"video_id\": \"7000000000000000001\", \"create_time\": \"1800000400\", \"text\": \"Snow is next week.\"}}"
+      }
+    ],
+    "isError": false
+  }
+}

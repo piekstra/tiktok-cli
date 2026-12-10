@@ -1,0 +1,13 @@
+/target
+**/*.rs.bk
+Cargo.lock.orig
+.DS_Store
+.twapp-*.json
+
+# Never commit a real TikTok answer: no captures, HAR files or videos.
+# Fixtures are invented (tests/fixtures/README.md).
+/captures
+*.har
+*.raw.json
+*.mp4
+*.mov

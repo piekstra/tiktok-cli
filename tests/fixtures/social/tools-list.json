@@ -1,0 +1,177 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "tools": [
+      {
+        "name": "account_user_get",
+        "description": "Get profile data of the authorized TikTok account.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "business_id": {
+              "type": "string"
+            },
+            "fields": {
+              "type": "array"
+            }
+          },
+          "required": [
+            "business_id"
+          ]
+        }
+      },
+      {
+        "name": "account_user_post_list_get",
+        "description": "List posts of the authorized TikTok account with their metrics.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "business_id": {
+              "type": "string"
+            },
+            "fields": {
+              "type": "array"
+            },
+            "cursor": {
+              "type": "integer"
+            },
+            "max_count": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "business_id"
+          ]
+        }
+      },
+      {
+        "name": "account_user_comment_list_get",
+        "description": "List comments on a video posted by the authorized TikTok account.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "business_id": {
+              "type": "string"
+            },
+            "video_id": {
+              "type": "string"
+            },
+            "comment_ids": {
+              "type": "array"
+            },
+            "include_replies": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": "string"
+            },
+            "sort_field": {
+              "type": "string"
+            },
+            "sort_order": {
+              "type": "string"
+            },
+            "cursor": {
+              "type": "integer"
+            },
+            "max_count": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "business_id",
+            "video_id"
+          ]
+        }
+      },
+      {
+        "name": "account_user_comment_reply_list_get",
+        "description": "List replies to a comment.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "business_id": {
+              "type": "string"
+            },
+            "video_id": {
+              "type": "string"
+            },
+            "comment_id": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "sort_field": {
+              "type": "string"
+            },
+            "sort_order": {
+              "type": "string"
+            },
+            "cursor": {
+              "type": "integer"
+            },
+            "max_count": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "business_id",
+            "video_id",
+            "comment_id"
+          ]
+        }
+      },
+      {
+        "name": "account_user_comment_reply_create",
+        "description": "Reply to a comment.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "business_id": {
+              "type": "string"
+            },
+            "video_id": {
+              "type": "string"
+            },
+            "comment_id": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "business_id",
+            "video_id",
+            "comment_id"
+          ]
+        }
+      },
+      {
+        "name": "account_user_comment_like_update",
+        "description": "Like or unlike a comment.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "business_id": {
+              "type": "string"
+            },
+            "comment_id": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "business_id",
+            "comment_id",
+            "action"
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "data": {
+    "videos": [
+      {
+        "id": "7000000000000000001",
+        "create_time": 1800000000,
+        "title": "Aurora over the fjord",
+        "video_description": "Aurora over the fjord, on a 64x64 panel #pixelart #divoom",
+        "duration": 15,
+        "cover_image_url": "https://p16-sign.tiktokcdn-us.example/cover-1.jpeg",
+        "share_url": "https://www.tiktok.com/@pixel.example/video/7000000000000000001?utm_campaign=tt4d_open_api&utm_source=awexamplekey0001",
+        "embed_link": "https://www.tiktok.com/player/v1/7000000000000000001",
+        "like_count": 80,
+        "comment_count": 4,
+        "share_count": 2,
+        "view_count": 1200
+      },
+      {
+        "id": "7000000000000000002",
+        "create_time": 1799000000,
+        "title": "",
+        "video_description": "Snowfall over a quiet village #pixelart",
+        "duration": 12,
+        "cover_image_url": "https://p16-sign.tiktokcdn-us.example/cover-2.jpeg",
+        "share_url": "https://www.tiktok.com/@pixel.example/video/7000000000000000002?utm_campaign=tt4d_open_api&utm_source=awexamplekey0001",
+        "embed_link": "https://www.tiktok.com/player/v1/7000000000000000002",
+        "like_count": 30,
+        "comment_count": 0,
+        "share_count": 0,
+        "view_count": 400
+      }
+    ],
+    "cursor": 1799000000000,
+    "has_more": false
+  },
+  "error": {
+    "code": "ok",
+    "message": "",
+    "log_id": "00000000000000000000000000000014"
+  }
+}

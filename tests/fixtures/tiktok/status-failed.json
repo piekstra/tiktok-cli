@@ -1,0 +1,13 @@
+{
+  "data": {
+    "status": "FAILED",
+    "fail_reason": "frame_rate_check_failed",
+    "publicaly_available_post_id": [],
+    "uploaded_bytes": 4000000
+  },
+  "error": {
+    "code": "ok",
+    "message": "",
+    "log_id": "00000000000000000000000000000011"
+  }
+}

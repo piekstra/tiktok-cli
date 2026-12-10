@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"code\": 0, \"message\": \"OK\", \"request_id\": \"00000000000000000000000000000101\", \"data\": {\"comments\": [{\"user_id\": \"u000000000000000000\", \"unique_identifier\": \"pixel.example\", \"profile_image\": \"https://p16-sign.tiktokcdn-us.example/avatar.jpeg\", \"username\": \"pixel.example\", \"display_name\": \"Pixel Example\", \"comment_id\": \"7100000000000000002\", \"parent_comment_id\": \"7100000000000000001\", \"video_id\": \"7000000000000000001\", \"create_time\": \"1800000200\", \"text\": \"Sixteen frames at 100 ms each.\", \"likes\": 1, \"replies\": 0, \"owner\": true, \"liked\": false, \"pinned\": false, \"status\": \"PUBLIC\"}], \"cursor\": 1, \"has_more\": false}}"
+      }
+    ],
+    "isError": false
+  }
+}

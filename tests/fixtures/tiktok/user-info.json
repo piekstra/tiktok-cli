@@ -1,0 +1,23 @@
+{
+  "data": {
+    "user": {
+      "open_id": "_000000000000000000000000000000001",
+      "union_id": "_000000000000000000000000000000002",
+      "avatar_url": "https://p16-sign.tiktokcdn-us.example/avatar.jpeg",
+      "display_name": "Pixel Example",
+      "username": "pixel.example",
+      "bio_description": "Pixel art for a 64x64 LED panel.",
+      "profile_deep_link": "https://vm.tiktok.example/ZT000001/",
+      "is_verified": false,
+      "follower_count": 120,
+      "following_count": 3,
+      "likes_count": 900,
+      "video_count": 12
+    }
+  },
+  "error": {
+    "code": "ok",
+    "message": "",
+    "log_id": "00000000000000000000000000000013"
+  }
+}

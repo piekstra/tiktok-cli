@@ -1,0 +1,12 @@
+{
+  "data": {
+    "status": "PROCESSING_UPLOAD",
+    "publicaly_available_post_id": [],
+    "uploaded_bytes": 1000000
+  },
+  "error": {
+    "code": "ok",
+    "message": "",
+    "log_id": "00000000000000000000000000000012"
+  }
+}

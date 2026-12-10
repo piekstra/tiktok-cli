@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"code\": 0, \"message\": \"OK\", \"request_id\": \"00000000000000000000000000000101\", \"data\": {\"comments\": [{\"user_id\": \"u000000000000000001\", \"unique_identifier\": \"viewer.example\", \"profile_image\": \"https://p16-sign.tiktokcdn-us.example/viewer.jpeg\", \"username\": \"viewer.example\", \"display_name\": \"A Viewer\", \"comment_id\": \"7100000000000000001\", \"video_id\": \"7000000000000000001\", \"create_time\": \"1800000100\", \"text\": \"How many frames is this loop?\", \"likes\": 3, \"replies\": 1, \"owner\": false, \"liked\": true, \"pinned\": false, \"status\": \"PUBLIC\", \"reply_list\": [{\"user_id\": \"u000000000000000000\", \"unique_identifier\": \"pixel.example\", \"profile_image\": \"https://p16-sign.tiktokcdn-us.example/avatar.jpeg\", \"username\": \"pixel.example\", \"display_name\": \"Pixel Example\", \"comment_id\": 7100000000000000002, \"video_id\": 7000000000000000001, \"parent_comment_id\": \"7100000000000000001\", \"create_time\": \"1800000200\", \"text\": \"Sixteen frames at 100 ms each.\", \"likes\": 1, \"owner\": true, \"liked\": false, \"status\": \"PUBLIC\"}]}, {\"user_id\": \"u000000000000000002\", \"unique_identifier\": \"second.viewer.example\", \"profile_image\": \"https://p16-sign.tiktokcdn-us.example/second.jpeg\", \"username\": \"second.viewer.example\", \"display_name\": \"Second Viewer\", \"comment_id\": \"7100000000000000003\", \"video_id\": \"7000000000000000001\", \"create_time\": \"1800000300\", \"text\": \"Is there a version with snow?\", \"likes\": 0, \"replies\": 0, \"owner\": false, \"liked\": false, \"pinned\": false, \"status\": \"PUBLIC\"}], \"cursor\": 2, \"has_more\": false}}"
+      }
+    ],
+    "isError": false
+  }
+}
