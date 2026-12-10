@@ -63,7 +63,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      # rustup is on every runner; a pinned toolchain action's commit is
+      # orphaned whenever its branch is regenerated.
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: Install Linux build deps
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
