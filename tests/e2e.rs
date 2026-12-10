@@ -34,31 +34,31 @@ const COUNTS: [&str; 8] = [
 /// A social/v1 document reads into the profile's type, as creator-portal
 /// reads it, and writes back unchanged: a required field missing or an
 /// optional one sent as `null` fails here. Nothing but a count is `null`,
-/// TikTok's extras included.
-fn conforms<T: Serialize + DeserializeOwned>(doc: &Value, schema: &str) -> T {
-    let typed: T = pk_cli_social::read(doc, schema).unwrap_or_else(|e| panic!("{schema}: {e}"));
-    assert_eq!(
-        &serde_json::to_value(&typed).unwrap(),
-        doc,
-        "{schema} must write back unchanged"
+/// TikTok's extras included. The messages name the schema only: the
+/// documents carry account data, which a failing test would otherwise print.
+fn conforms<T: Serialize + DeserializeOwned>(doc: &Value, schema: &'static str) -> T {
+    let Ok(typed) = pk_cli_social::read::<T>(doc, schema) else {
+        panic!("{schema} does not read as the profile's type");
+    };
+    let back = serde_json::to_value(&typed).unwrap();
+    assert!(back == *doc, "{schema} does not write back unchanged");
+    assert!(
+        nulls_outside_counts(doc) == 0,
+        "{schema} has a null outside the counts"
     );
-    no_null_but_counts(doc, schema);
     typed
 }
 
-fn no_null_but_counts(v: &Value, at: &str) {
+fn nulls_outside_counts(v: &Value) -> usize {
     match v {
-        Value::Object(m) => {
-            for (k, x) in m {
-                assert!(
-                    !x.is_null() || COUNTS.contains(&k.as_str()),
-                    "{at}.{k} is null"
-                );
-                no_null_but_counts(x, &format!("{at}.{k}"));
-            }
-        }
-        Value::Array(a) => a.iter().for_each(|x| no_null_but_counts(x, at)),
-        _ => {}
+        Value::Object(m) => m
+            .iter()
+            .map(|(k, x)| {
+                usize::from(x.is_null() && !COUNTS.contains(&k.as_str())) + nulls_outside_counts(x)
+            })
+            .sum(),
+        Value::Array(a) => a.iter().map(nulls_outside_counts).sum(),
+        _ => 0,
     }
 }
 
