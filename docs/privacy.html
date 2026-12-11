@@ -39,9 +39,15 @@ asks for all six unless you set fewer:</p>
     tiktok-cli which audiences and settings your account allows.</li>
 </ul>
 <p>Comments use a second sign-in, which you make only if you want them. With
-it, tiktok-cli reads your posts and the comments and replies on them,
-including the names of the people who wrote them, and posts the replies you
-write.</p>
+it, tiktok-cli reads the list of your posts, to find their comments, and
+needs two permissions:</p>
+<ul>
+  <li><code>comment.list</code>: the comments and replies on your posts,
+    including the names of the people who wrote them, to show them to
+    you.</li>
+  <li><code>comment.list.manage</code>: to post the replies you write to
+    comments on your own posts.</li>
+</ul>
 <p>tiktok-cli acts only as the signed-in account, and only when you run a
 command. It does not follow, like or comment on other people's posts.</p>
 
