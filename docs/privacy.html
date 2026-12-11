@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · tiktok-cli</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<h1>Privacy policy</h1>
+<p class="note">tiktok-cli · effective 2026-12-10</p>
+<nav>
+  <a href="index.html">Home</a>
+  <a href="terms.html">Terms of use</a>
+  <a href="https://github.com/piekstra/tiktok-cli">Source code</a>
+</nav>
+
+<p>tiktok-cli is an open-source command-line program that runs only on your
+own computer. It has no server, and its developer receives none of your
+data.</p>
+
+<h2>What it accesses</h2>
+<p>When you sign in, TikTok asks you to allow these permissions. tiktok-cli
+asks for all six unless you set fewer:</p>
+<ul>
+  <li><code>user.info.basic</code>: your account's ids, display name and
+    profile picture address, to show which account is signed in.</li>
+  <li><code>user.info.profile</code>: your username, bio, profile address
+    and whether the account is verified, to show the account and build the
+    addresses of your posts.</li>
+  <li><code>user.info.stats</code>: your follower, following, like and video
+    counts, to show them to you.</li>
+  <li><code>video.list</code>: your public posts and their counts, to list
+    them.</li>
+  <li><code>video.upload</code>: to send a video file you name to your
+    TikTok app as a draft.</li>
+  <li><code>video.publish</code>: to post a video file you name directly,
+    with the caption and settings you give. Before posting, TikTok tells
+    tiktok-cli which audiences and settings your account allows.</li>
+</ul>
+<p>Comments use a second sign-in, which you make only if you want them. With
+it, tiktok-cli reads your posts and the comments and replies on them,
+including the names of the people who wrote them, and posts the replies you
+write.</p>
+<p>tiktok-cli acts only as the signed-in account, and only when you run a
+command. It does not follow, like or comment on other people's posts.</p>
+
+<h2>What it keeps on your computer</h2>
+<ul>
+  <li><strong>The sign-ins</strong> (TikTok's access and refresh tokens) and
+    <strong>your TikTok app's client secret</strong>: encrypted, in a store
+    whose key is held by your operating system's keychain (the macOS
+    Keychain on a Mac).</li>
+  <li><strong>A settings file</strong>: your TikTok app's client key, the
+    account's id, username and display name, the permissions TikTok granted,
+    and the client id TikTok issued for the comments sign-in.</li>
+  <li><strong>A posting history</strong>: for each video you send, its file
+    name and SHA-256 fingerprint, the caption, the audience, when it was
+    sent, and the id, address and status TikTok gave it. It stops the same
+    file being posted twice.</li>
+</ul>
+<p>Comments, counts and the other data tiktok-cli reads from TikTok are
+shown to you and not stored.</p>
+
+<h2>Where data goes</h2>
+<p>tiktok-cli sends your data only to TikTok: its sign-in pages, its APIs,
+and the upload address TikTok gives for a video. What TikTok does with it is
+covered by
+<a href="https://www.tiktok.com/legal/privacy-policy">TikTok's Privacy
+Policy</a>. tiktok-cli does not sell, share or transfer your data to anyone
+else. It has no analytics, telemetry, advertising or cookies. The one other
+address it contacts is GitHub, and only when you run
+<code>tiktok self-update</code>, to look for and download a newer release;
+no TikTok data is sent there.</p>
+
+<h2>Revoking access and deleting data</h2>
+<ul>
+  <li><code>tiktok auth logout --revoke</code> asks TikTok to revoke the
+    sign-ins and deletes them from your computer. Without
+    <code>--revoke</code> it only deletes them. Adding
+    <code>--forget</code> also deletes the client secret and the store's
+    key.</li>
+  <li>You can also remove tiktok-cli's access at any time in the TikTok
+    app's security settings, among the apps you have given access to. Then
+    run <code>tiktok auth logout</code> to delete the stored sign-ins.</li>
+  <li>Everything tiktok-cli keeps is in the folder
+    <code>~/.config/tiktok</code> (the settings file, the posting history
+    and the encrypted store) and in one keychain item,
+    <code>piekstra.tiktok</code>, holding the store's key. Deleting both
+    removes all of it. Videos and replies you posted stay on TikTok until
+    you delete them there.</li>
+</ul>
+
+<h2>Changes and contact</h2>
+<p>Changes to this policy are published on this page, with their history in
+the <a href="https://github.com/piekstra/tiktok-cli">repository</a>.
+Questions or complaints:
+<a href="https://github.com/piekstra/tiktok-cli/issues">open an issue</a>.
+Report a security problem privately through the repository's
+<a href="https://github.com/piekstra/tiktok-cli/security/advisories/new">security
+advisories</a>.</p>
+
+<footer>
+  Unofficial; not affiliated with or endorsed by TikTok or ByteDance.
+  <a href="index.html">tiktok-cli</a> · <a href="terms.html">Terms of use</a>
+</footer>
+</body>
+</html>

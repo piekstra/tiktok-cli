@@ -29,6 +29,9 @@ creates neither. In order:
 3. **The app.** `tiktok registration` prints these steps with the right
    values. Manage apps, Connect an app, owner yourself. Then fill in its name,
    icon, category and description, and choose the platform **Desktop**.
+   Its links are the website https://piekstra.github.io/tiktok-cli/, the
+   privacy policy https://piekstra.github.io/tiktok-cli/privacy.html and the
+   terms https://piekstra.github.io/tiktok-cli/terms.html.
    Add the products **Login Kit**, **Content Posting API** (switch **Direct
    Post** on) and **TikTok API** (the Display API).
 4. **Redirect URI** under Login Kit, Desktop: `http://127.0.0.1:53690/callback`.
@@ -59,13 +62,12 @@ creates neither. In order:
    offers this account no comment tools. Switch the account to a Business
    account in the TikTok app, or link it to a free TikTok for Business
    account, then sign in again.
-10. **Only for a production app** (not needed for anything above): a website,
-    a privacy policy, terms of service and demo videos, then app review and
-    the separate Content Posting API audit. TikTok's audit rules list "a
-    utility tool to help upload contents to the account(s) you or your team
-    manages" as not acceptable, so this tool is not expected to pass it.
-    TikTok publishes no audit duration; one vendor write-up (August 2026)
-    says weeks.
+10. **Only for a production app** (not needed for anything above): demo
+    videos, then app review and the separate Content Posting API audit.
+    TikTok's audit rules list "a utility tool to help upload contents to the
+    account(s) you or your team manages" as not acceptable, so this tool is
+    not expected to pass it. TikTok publishes no audit duration; one vendor
+    write-up (August 2026) says weeks.
 
 ## What TikTok allows
 

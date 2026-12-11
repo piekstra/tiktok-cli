@@ -29,6 +29,7 @@ creator-portal does, and fails on a `null` anywhere but a count.
 | `src/store.rs` | The vault entries: the one seam that knows where secrets live |
 | `src/tiktok.rs` | Endpoints, scopes, privacy levels, the declarations TikTok requires |
 | `docs/api.md` | Every endpoint and tool, how it answers, and the traps |
+| `docs/*.html` | The home, privacy and terms pages at https://piekstra.github.io/tiktok-cli/, served from `main` `/docs`. TikTok's app form links to them, so their addresses stay. A change to what tiktok reads, keeps or sends changes `privacy.html` in the same commit |
 
 ## Rules from the owner
 
