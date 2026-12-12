@@ -724,14 +724,18 @@ fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
     let home = env.config.join("shell-home");
     std::fs::create_dir_all(home.join(".config")).unwrap();
     std::os::unix::fs::symlink(&dir, home.join(".config/tiktok")).unwrap();
+    // Nothing else is in their environment: a command added to a block can
+    // reach neither an installed tiktok nor the real config.
     let sh = |script: &str| {
-        StdCommand::new("sh")
+        let out = StdCommand::new("/bin/sh")
             .args(["-c", script])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
             .env("HOME", &home)
             .output()
-            .unwrap()
-            .status
-            .success()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        (out.status.success(), stderr)
     };
     let files = || {
         let mut all: Vec<_> = std::fs::read_dir(&dir)
@@ -745,9 +749,11 @@ fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
     };
     // Each block works once; run again, it stops and changes nothing.
     let run = |script: &str| {
-        assert!(sh(script), "{script}");
+        let (ok, stderr) = sh(script);
+        assert!(ok, "{script}\n{stderr}");
         let after = files();
-        assert!(!sh(script), "ran twice: {script}");
+        let (ok, stderr) = sh(script);
+        assert!(!ok, "ran twice: {script}\n{stderr}");
         assert_eq!(files(), after, "{script}");
     };
     run(&steps[0]);
@@ -807,13 +813,21 @@ fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
     std::fs::remove_file(dir.join("config.json.pre-profiles")).unwrap();
     let started_by_0_2 = read("config.json");
     for _ in 0..2 {
-        assert!(!sh(&steps[0]));
+        let (ok, stderr) = sh(&steps[0]);
+        assert!(!ok, "{stderr}");
         assert_eq!(read("config.json"), started_by_0_2);
         assert_eq!(read("config.json.profiles"), started_by_0_2);
     }
-    std::fs::write(dir.join("config.json"), "{}").unwrap();
+    // 0.1 wrote nothing: 0.2's file is not kept as 0.1's.
     run(&steps[1]);
     assert_eq!(read("config.json"), started_by_0_2);
+    assert!(!dir.join("config.json.pre-profiles").exists());
+    // 0.1 wrote its own: that one is.
+    assert!(!sh(&steps[0]).0);
+    std::fs::write(dir.join("config.json"), by_0_1.to_string()).unwrap();
+    run(&steps[1]);
+    assert_eq!(read("config.json"), started_by_0_2);
+    assert_eq!(read("config.json.pre-profiles"), by_0_1);
 }
 
 #[test]

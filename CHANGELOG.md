@@ -98,9 +98,16 @@ since the upgrade included. So save the current file first.
    you changed the TikTok app, run `tiktok auth set-client` with a client key
    and secret that belong together.
 3. The profile that adopted the 0.1 sign-in used the bare `session`,
-   `social-session` and `history.json` in place, so 0.1 finds them. If that
-   profile was removed or forgot its sign-in, or there is none, run `tiktok
-   auth login` (and `auth login --comments`).
+   `social-session` and `history.json` in place, so 0.1 finds them. Run
+   `tiktok auth login` (and `auth login --comments`) before any other command
+   if that profile was removed or forgot its sign-in, if there is none, or if
+   it was signed in again under 0.2, above all to another TikTok account.
+
+   The sign-in is in the vault, but the account's name, its permissions and
+   the comments client are in the config just restored. After a sign-in under
+   0.2 they can belong to another account: 0.1 would name the old one while
+   it posts and replies as the new one. `auth status --check` does not catch
+   this. It proves that the sign-in works and prints the name in the config.
 4. The sign-ins and post histories of profiles added under 0.2 stay in the
    vault and in `history-<profile>.json`, unseen by 0.1. Do not run `tiktok
    auth logout --forget` under 0.1: it removes every sign-in.
@@ -114,23 +121,30 @@ After installing 0.2 again, before any other `tiktok` command:
 
 ```sh
 test -e ~/.config/tiktok/config.json.profiles &&
-  cp ~/.config/tiktok/config.json ~/.config/tiktok/config.json.pre-profiles &&
+  { grep -q '"config_version"' ~/.config/tiktok/config.json ||
+    cp ~/.config/tiktok/config.json ~/.config/tiktok/config.json.pre-profiles; } &&
   mv ~/.config/tiktok/config.json.profiles ~/.config/tiktok/config.json
 ```
 
 It stops without changing anything when there is no `config.json.profiles`,
 so running it twice is safe. The `cp` keeps 0.1's latest settings for another
-rollback. The `mv` brings back every profile, with the adopted one still
-marked as such: do not run `profiles adopt` again. Each profile finds its own
-sign-ins and post history, and the adopted one has what 0.1 posted meanwhile.
-Two things need a hand:
+rollback; it is skipped while `config.json` is still 0.2's file
+(`config_version` is in it), when 0.1 wrote nothing. The `mv` brings back
+every profile, with the adopted one still marked as such: do not run
+`profiles adopt` again. Each profile finds its own sign-ins and post history,
+and the adopted one has what 0.1 posted meanwhile. Two things need a hand, in
+this order:
 
-- Changes made under 0.1 with `config set`, `config unset` or `auth
-  set-client` are not in the file; make them again. The client secret stays
-  the one stored last, here too.
-- If 0.1 signed in again, run `tiktok --profile <NAME> auth login` for the
-  adopted profile (and `auth login --comments`), so its settings match the
-  account. With no adopted profile, run `tiktok profiles adopt <NAME>` first.
+1. Changes made under 0.1 with `config set`, `config unset` or `auth
+   set-client` are not in the file; make them again. The client secret stays
+   the one stored last, here too.
+2. If 0.1 signed in, to the same account or another, run `tiktok --profile
+   <NAME> auth login` (and `auth login --comments`, if 0.1 did) for the
+   adopted profile before any other command with it. 0.1 replaced the sign-in
+   that profile uses, while the file just brought back still has the account
+   from before: 0.2 would name one account and post as the other, and `auth
+   status --check` does not compare them. With no adopted profile, run
+   `tiktok profiles adopt <NAME>` first.
 
 ### Other
 
