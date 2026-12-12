@@ -50,8 +50,8 @@ Keychain asks for nothing new. Adoption reads no keychain item. Until a
 profile adopts it, `profiles add` names `profiles adopt`, and `posts create`
 refuses a video 0.1 already sent unless `--again` is given. The first
 time 0.2 writes the config it keeps 0.1's as `config.json.pre-profiles`;
-CHANGELOG.md's "Rolling back to 0.1" says how to go back.
-```
+CHANGELOG.md's "Rolling back to 0.1" says how to go back without losing the
+profiles' settings, and how to get the profiles back afterwards.
 
 ## Owner checklist
 

@@ -657,24 +657,185 @@ fn profiles_keep_their_sign_ins_apart() {
     env.fails(&["auth", "status"], 2);
 }
 
-#[test]
-fn adopt_names_the_sign_in_from_before_profiles() {
-    let env = Env::signed_in();
-    // Lay out what the version without profiles left: the sign-in in the
-    // bare `session` entry, the account at the top level of the config, no
-    // profiles.
+/// Turn the signed-in profile `work` into what the version without profiles
+/// left: the sign-in in the bare `session` entry, the account at the top
+/// level of the config, no profiles.
+fn lay_out_0_1(env: &Env) {
     let vault = tiktok::store::test_vault(&env.config.join("tiktok").join("vault"));
     let session = vault.get("work/session").unwrap().unwrap();
     vault.put("session", &session).unwrap();
     vault.delete("work/session").unwrap();
+    edit_config(env, |top| {
+        let account = top["profiles"]["work"].as_object().unwrap().clone();
+        top.remove("profiles");
+        top.remove("config_version");
+        top.extend(account);
+    });
+}
+
+/// The `sh` blocks under "Rolling back to 0.1" in CHANGELOG.md: the way back
+/// to 0.1, then the way to 0.2 again.
+fn rollback_steps() -> Vec<String> {
+    let text =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/CHANGELOG.md")).unwrap();
+    let section = text.split_once("### Rolling back to 0.1").unwrap().1;
+    let section = section.split_once("\n### ").unwrap().0;
+    section
+        .split("```sh")
+        .skip(1)
+        .map(|block| block.split_once("```").unwrap().0.to_string())
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
+    use tiktok::history::{file_sha256, History, Record};
+    let steps = rollback_steps();
+    assert_eq!(steps.len(), 2);
+    // 0.1's sign-in adopted as `home`, and `work` added and signed in since.
+    let env = Env::signed_in();
+    lay_out_0_1(&env);
+    let dir = env.config.join("tiktok");
+    let read = |name: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+    };
+    let of_0_1 = read("config.json");
+    for args in [["profiles", "adopt", "home"], ["profiles", "add", "work"]] {
+        env.bare().args(args).assert().success();
+    }
+    env.sign_in_as("work", &[]);
+    let posted = env.video(1_000);
+    let post = |video: &std::path::Path| {
+        let video = video.to_str().unwrap().to_string();
+        [
+            "posts".into(),
+            "create".into(),
+            video,
+            "--draft".into(),
+            "--force".into(),
+        ]
+    };
+    let post_args = post(&posted);
+    env.json_as("work", &post_args.each_ref().map(String::as_str));
+    let of_0_2 = read("config.json");
+
+    // The steps as written, with ~/.config/tiktok the test's directory.
+    let home = env.config.join("shell-home");
+    std::fs::create_dir_all(home.join(".config")).unwrap();
+    std::os::unix::fs::symlink(&dir, home.join(".config/tiktok")).unwrap();
+    // Nothing else is in their environment: a command added to a block can
+    // reach neither an installed tiktok nor the real config.
+    let sh = |script: &str| {
+        let out = StdCommand::new("/bin/sh")
+            .args(["-c", script])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        (out.status.success(), stderr)
+    };
+    let files = || {
+        let mut all: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+            .collect();
+        all.sort();
+        all
+    };
+    // Each block works once; run again, it stops and changes nothing.
+    let run = |script: &str| {
+        let (ok, stderr) = sh(script);
+        assert!(ok, "{script}\n{stderr}");
+        let after = files();
+        let (ok, stderr) = sh(script);
+        assert!(!ok, "ran twice: {script}\n{stderr}");
+        assert_eq!(files(), after, "{script}");
+    };
+    run(&steps[0]);
+    assert_eq!(read("config.json"), of_0_1);
+    assert_eq!(read("config.json.profiles"), of_0_2);
+    let vault = tiktok::store::test_vault(&dir.join("vault"));
+    assert!(vault.contains("session").unwrap());
+
+    // 0.1 changes a setting, and posts.
+    edit_config(&env, |top| {
+        top.insert("port".into(), 53_701.into());
+    });
+    let by_0_1 = read("config.json");
+    let posted_by_0_1 = env.video(2_000);
+    History::before_profiles(&dir.join("config.json"))
+        .put(&Record {
+            publish_id: "v_inbox_file~v2.9".into(),
+            sha256: file_sha256(&posted_by_0_1).unwrap(),
+            status: "draft".into(),
+            ..Record::default()
+        })
+        .unwrap();
+
+    run(&steps[1]);
+    assert!(!dir.join("config.json.profiles").exists());
+    assert_eq!(read("config.json"), of_0_2);
+    for profile in ["home", "work"] {
+        let status = env.json_as(profile, &["auth", "status", "--check"]);
+        assert_eq!(status["posting"]["session_valid"], true, "{profile}");
+        assert_eq!(status["username"], "pixel.example", "{profile}");
+        assert_eq!(
+            env.json_as(profile, &["account"])["handle"],
+            "pixel.example"
+        );
+    }
+    // Each has its own history, `home` with what 0.1 posted.
+    env.fails_as("work", &post_args.each_ref().map(String::as_str), 2);
+    let by_home = post(&posted_by_0_1);
+    env.fails_as("home", &by_home.each_ref().map(String::as_str), 2);
+    // The marker is back: adopting again changes nothing.
+    let out = env
+        .bare()
+        .args(["profiles", "adopt", "home", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["action"], "unchanged");
+    // Another rollback restores 0.1's latest, also after 0.2 writes.
+    env.bare()
+        .args(["config", "set", "port", &free_port().to_string()])
+        .assert()
+        .success();
+    assert_eq!(read("config.json.pre-profiles"), by_0_1);
+
+    // With no copy of 0.1's, the config is saved and left for 0.1, and the
+    // way back is the same.
+    std::fs::remove_file(dir.join("config.json.pre-profiles")).unwrap();
+    let started_by_0_2 = read("config.json");
+    for _ in 0..2 {
+        let (ok, stderr) = sh(&steps[0]);
+        assert!(!ok, "{stderr}");
+        assert_eq!(read("config.json"), started_by_0_2);
+        assert_eq!(read("config.json.profiles"), started_by_0_2);
+    }
+    // 0.1 wrote nothing: 0.2's file is not kept as 0.1's.
+    run(&steps[1]);
+    assert_eq!(read("config.json"), started_by_0_2);
+    assert!(!dir.join("config.json.pre-profiles").exists());
+    // 0.1 wrote its own: that one is.
+    assert!(!sh(&steps[0]).0);
+    std::fs::write(dir.join("config.json"), by_0_1.to_string()).unwrap();
+    run(&steps[1]);
+    assert_eq!(read("config.json"), started_by_0_2);
+    assert_eq!(read("config.json.pre-profiles"), by_0_1);
+}
+
+#[test]
+fn adopt_names_the_sign_in_from_before_profiles() {
+    let env = Env::signed_in();
+    lay_out_0_1(&env);
+    let vault = tiktok::store::test_vault(&env.config.join("tiktok").join("vault"));
     let path = env.config.join("tiktok").join("config.json");
-    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let account = cfg["profiles"]["work"].as_object().unwrap().clone();
-    let top = cfg.as_object_mut().unwrap();
-    top.remove("profiles");
-    top.remove("config_version");
-    top.extend(account);
-    std::fs::write(&path, cfg.to_string()).unwrap();
 
     let out = env
         .bare()
