@@ -37,7 +37,7 @@ pub const POSTING_REFUSED: Reason = Reason::Provider("posting_refused");
 pub const SCOPE_MISSING: Reason = Reason::Provider("scope_missing");
 
 pub fn login_remedy() -> String {
-    format!("`{BIN} auth login`")
+    format!("`{}`", crate::cmd("auth login"))
 }
 
 /// The signed-in account, for a run of requests.
@@ -94,8 +94,8 @@ impl<'a, T: Transport> Session<'a, T> {
             ))
             .because(SCOPE_MISSING)
             .with_remedy(format!(
-                "add `{scope}` to the app at developers.tiktok.com, then `{BIN} auth login` and \
-                 allow it"
+                "add `{scope}` to the app at developers.tiktok.com, then `{}` and allow it",
+                crate::cmd("auth login")
             ))),
             _ => Ok(()),
         }
@@ -319,7 +319,8 @@ fn error_from(status: u16, v: &Value) -> CliError {
             .because(SCOPE_MISSING)
             .with_remedy(format!(
                 "the sign-in lacks a scope this needs: add it to the app at \
-                 developers.tiktok.com, then `{BIN} auth login`"
+                 developers.tiktok.com, then `{}`",
+                crate::cmd("auth login")
             )),
         "spam_risk_too_many_posts" | "spam_risk_too_many_pending_share" => CliError::Upstream(what)
             .because(POSTING_REFUSED)
@@ -339,10 +340,12 @@ fn error_from(status: u16, v: &Value) -> CliError {
             .with_remedy(format!(
                 "an app TikTok has not audited posts only to a private account, as \"only me\": \
                  set the account to private in the TikTok app, or send a draft instead \
-                 (`{BIN} posts create --draft`)"
+                 (`{}`)",
+                crate::cmd("posts create --draft")
             )),
         "privacy_level_option_mismatch" => CliError::Usage(what).with_remedy(format!(
-            "pick a privacy level the account offers now (`{BIN} account` lists them)"
+            "pick a privacy level the account offers now (`{}` lists them)",
+            crate::cmd("account")
         )),
         "invalid_publish_id" | "token_not_authorized_for_specified_publish_id" => {
             CliError::NotFound(what)

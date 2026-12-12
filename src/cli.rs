@@ -4,18 +4,27 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
+use pk_cli_config::profile::command::ProfilesCommand;
+use pk_cli_config::profile::ProfileArg;
 use pk_cli_core::CommonArgs;
 use pk_cli_selfupdate::SelfUpdateArgs;
 
-/// One TikTok account through TikTok's official APIs: sign in, post videos
+/// TikTok accounts through TikTok's official APIs: sign in, post videos
 /// (directly or as drafts), list the posts with their counts, and read and
-/// answer the comments on them. Unofficial; not affiliated with or endorsed
-/// by TikTok.
+/// answer the comments on them. Each account is a profile, named with
+/// `--profile <NAME>` on every command that acts on one. Unofficial; not
+/// affiliated with or endorsed by TikTok.
 #[derive(Parser, Debug)]
 #[command(name = "tiktok", version, long_version = pk_cli_core::version!(), about, long_about = None)]
 pub struct Cli {
     #[command(flatten)]
     pub common: CommonArgs,
+
+    /// `--profile <NAME>`: the account a command acts on. Required by every
+    /// command that touches an account or its credentials; there is no
+    /// default.
+    #[command(flatten)]
+    pub profile: ProfileArg,
 
     /// Config file location (default ~/.config/tiktok/config.json).
     #[arg(long, global = true, value_name = "PATH", env = "TIKTOK_CONFIG")]
@@ -52,13 +61,18 @@ pub enum Command {
     #[command(subcommand)]
     Comments(CommentsCmd),
     /// One request to TikTok's API as the signed-in account:
-    /// `tiktok api GET /v2/user/info/ --query fields=open_id`. Anything but
+    /// `tiktok --profile <NAME> api GET /v2/user/info/ --query fields=open_id`. Anything but
     /// GET needs --force.
     Api(ApiCmd),
     /// Non-secret settings: the app's client key, the sign-in's port and
-    /// scopes.
+    /// scopes. The app is shared by every profile; needs no --profile.
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// The profiles on this machine, one per TikTok account: list, add,
+    /// rename, remove, and adopt the sign-in from before profiles. Needs no
+    /// --profile.
+    #[command(subcommand)]
+    Profiles(ProfilesCommand),
     /// Update to the latest release from GitHub.
     SelfUpdate(SelfUpdateArgs),
     /// Print a shell completion script.
@@ -76,7 +90,7 @@ pub enum SocialCmd {
     /// arguments, and print its answer. Writes go through the commands
     /// made for them.
     Call {
-        /// The tool, as `social tools` names it.
+        /// The tool, as `tiktok --profile <NAME> social tools` names it.
         tool: String,
         /// The arguments as a JSON object.
         #[arg(long, value_name = "JSON")]
@@ -100,11 +114,15 @@ pub enum AuthCmd {
     /// The sign-in and whether it still works (auth-status/v1). Reads the
     /// Keychain only with --check.
     Status(StatusArgs),
-    /// Remove the stored sign-in; --revoke also revokes it at TikTok;
-    /// --forget also removes the client secret and the vault's key.
+    /// Remove the profile's stored sign-in; --revoke also revokes it at
+    /// TikTok; --forget also removes the profile's settings, and once no
+    /// other sign-in is left in the vault (another profile's, an unadopted
+    /// one from before profiles, one no profile names), the client secret
+    /// and the vault's key.
     Logout(LogoutArgs),
     /// Store the app's credentials: its client key in the config, and its
-    /// client secret, read from standard input, in the Keychain vault.
+    /// client secret, read from standard input, in the Keychain vault. One
+    /// app serves every profile, so this needs no --profile.
     SetClient(SetClientArgs),
     /// Read the vault's key from the Keychain past every cache and say
     /// whether macOS had to ask (auth-key/v1). The first command to run after
@@ -146,7 +164,10 @@ pub struct LogoutArgs {
     /// Sign out of comments only, keeping the posting sign-in.
     #[arg(long, conflicts_with = "forget")]
     pub comments: bool,
-    /// Also remove the client secret and the vault's key.
+    /// Also remove the profile's settings, and once no other sign-in
+    /// is left in the vault (another profile's, an unadopted one from before
+    /// profiles, one no profile names), the client secret and the vault's
+    /// key.
     #[arg(long)]
     pub forget: bool,
 }
@@ -179,7 +200,7 @@ pub enum PostsCmd {
     List(ListArgs),
     /// One public post with its counts (post/v1).
     Get {
-        /// The post's id (`posts list`).
+        /// The post's id (`tiktok --profile <NAME> posts list`).
         id: String,
     },
 }
@@ -201,7 +222,7 @@ pub struct CreateArgs {
     #[arg(long, conflicts_with_all = ["privacy", "allow_comment", "allow_duet", "allow_stitch", "cover_ms", "your_brand", "branded_content", "ai_generated"])]
     pub draft: bool,
     /// Who sees a direct post: everyone, friends, followers or only-me (or
-    /// TikTok's names). One the account offers now (`tiktok account`); no
+    /// TikTok's names). One the account offers now (`tiktok --profile <NAME> account`); no
     /// default, as TikTok's guidelines require.
     #[arg(long, value_name = "LEVEL", required_unless_present = "draft")]
     pub privacy: Option<String>,
@@ -228,8 +249,8 @@ pub struct CreateArgs {
     /// Label it as AI-generated.
     #[arg(long)]
     pub ai_generated: bool,
-    /// Not supported: TikTok's API has no scheduling. Exit 2; run `posts
-    /// create` at the time instead.
+    /// Not supported: TikTok's API has no scheduling. Exit 2; run
+    /// `tiktok --profile <NAME> posts create` at the time instead.
     #[arg(long, value_name = "RFC3339")]
     pub publish_at: Option<String>,
     /// Send a file that was sent before (the history in the config folder
@@ -237,7 +258,7 @@ pub struct CreateArgs {
     #[arg(long)]
     pub again: bool,
     /// Return once the upload is done, without waiting for TikTok to process
-    /// it (`posts status` reads it later).
+    /// it (`tiktok --profile <NAME> posts status` reads it later).
     #[arg(long)]
     pub no_wait: bool,
     /// How long to wait for TikTok to process the video, in seconds.
@@ -253,7 +274,7 @@ pub struct CreateArgs {
 
 #[derive(Args, Debug)]
 pub struct StatusCmdArgs {
-    /// The publish id `posts create` answered.
+    /// The publish id `tiktok --profile <NAME> posts create` answered.
     #[arg(required_unless_present = "video", conflicts_with = "video")]
     pub publish_id: Option<String>,
     /// The video file sent, instead of its publish id.
@@ -281,16 +302,16 @@ pub struct ListArgs {
 pub enum CommentsCmd {
     /// A post's comments, with the replies under each (comment-list/v1).
     List {
-        /// The post's id (`posts list`).
+        /// The post's id (`tiktok --profile <NAME> posts list`).
         post_id: String,
     },
     /// Comments on the account's posts waiting for an answer: by someone
     /// else, with no reply of the account's after them
     /// (comment-unanswered/v1). Each line gives the post and comment ids
-    /// `comments reply` takes, then who wrote it and what.
+    /// `tiktok --profile <NAME> comments reply` takes, then who wrote it and what.
     Unanswered(UnansweredArgs),
     /// Reply to a comment on one of the account's posts, as the account:
-    /// `comments reply <POST_ID> <COMMENT_ID> <TEXT>`, or `<COMMENT_ID>
+    /// `tiktok --profile <NAME> comments reply <POST_ID> <COMMENT_ID> <TEXT>`, or `<COMMENT_ID>
     /// <TEXT> --post <POST_ID>` (comment-reply/v1). Asks first unless
     /// --force.
     Reply(ReplyArgs),
@@ -334,14 +355,14 @@ impl ReplyArgs {
                 "--post names another post than the first argument".into(),
             )),
             ([comment, text], Some(p)) => Ok((p.clone(), comment.clone(), text.clone())),
-            ([_, _], None) => Err(CliError::Usage(
-                "give the post too: `comments reply <POST_ID> <COMMENT_ID> <TEXT>`, or --post \
-                 <POST_ID>"
-                    .into(),
-            )),
-            _ => Err(CliError::Usage(
-                "`comments reply <POST_ID> <COMMENT_ID> <TEXT>`".into(),
-            )),
+            ([_, _], None) => Err(CliError::Usage(format!(
+                "give the post too: `{}`, or --post <POST_ID>",
+                crate::cmd("comments reply <POST_ID> <COMMENT_ID> <TEXT>")
+            ))),
+            _ => Err(CliError::Usage(format!(
+                "`{}`",
+                crate::cmd("comments reply <POST_ID> <COMMENT_ID> <TEXT>")
+            ))),
         }
     }
 }
@@ -374,6 +395,47 @@ pub enum ConfigCmd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The spans between backticks that name an account command without
+    /// `--profile`.
+    fn unnamed(text: &str) -> Vec<String> {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        flat.split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|span| {
+                let rest = span.strip_prefix("tiktok ").unwrap_or(span);
+                let mut words = rest.split(' ');
+                let (first, second) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+                match first {
+                    "auth" => second != "set-client",
+                    "posts" | "comments" | "social" | "accounts" => !second.is_empty(),
+                    "account" | "api" => true,
+                    _ => false,
+                }
+            })
+            .filter(|span| !span.contains("--profile"))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn every_account_command_the_help_names_carries_a_profile() {
+        use clap::CommandFactory;
+        fn walk(cmd: &mut clap::Command, found: &mut Vec<String>) {
+            found.extend(unnamed(&cmd.render_long_help().to_string()));
+            for sub in cmd.get_subcommands_mut() {
+                walk(sub, found);
+            }
+        }
+        let mut found = Vec::new();
+        walk(&mut Cli::command(), &mut found);
+        for s in crate::tiktok::SCOPES {
+            found.extend(unnamed(s.for_what));
+        }
+        assert!(found.is_empty(), "{found:?}");
+        assert_eq!(unnamed("see `posts list` or `tiktok auth login`").len(), 2);
+    }
 
     fn reply(args: &[&str], post: Option<&str>) -> ReplyArgs {
         ReplyArgs {

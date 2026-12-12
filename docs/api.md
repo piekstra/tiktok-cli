@@ -153,7 +153,7 @@ maps codes to exit codes:
 - **Arguments follow each tool's `inputSchema`**. tiktok sends only the
   arguments a tool names. It adds `business_id` (the `open_id` the token
   answered) where the schema asks for it. A required argument it cannot
-  fill is an error before the call. `tiktok social tools --json` shows the
+  fill is an error before the call. `tiktok --profile <NAME> social tools --json` shows the
   schemas.
 - Comments: `comment_id` is a string at the top level and a **number** inside
   `reply_list`; tiktok reads both. `owner` marks the account's own comments

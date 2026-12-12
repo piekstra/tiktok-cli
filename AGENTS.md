@@ -15,7 +15,8 @@ creator-portal does, and fails on a `null` anywhere but a count.
 | File | What it owns |
 |---|---|
 | `src/cli.rs` | The command tree |
-| `src/commands/mod.rs` | Dispatch, `Ctx` (config, vault, lock, hosts, both sessions) |
+| `src/commands/mod.rs` | Dispatch, `needs_profile` (which commands require `--profile`, checked before anything else), `Ctx` (config, the profile, vault, lock, hosts, both sessions) |
+| `src/profiles.rs` | `profiles list\|add\|rename\|remove\|adopt`: cli-common's command with tiktok's `ProfileHost` (vault entries, history file, the adopted pre-profiles sign-in) |
 | `src/commands/auth.rs` | `auth *`: the Login Kit sign-in, the comments sign-in (dynamic registration), status, logout, the app's credentials |
 | `src/commands/posts.rs` | `posts create\|status\|list\|get`: the plan, creator_info checks, the chunked upload, the status poll |
 | `src/commands/comments.rs` | `comments list\|unanswered\|reply`: threads read from TikTok, turned into the profile's comments, the reply and its read-back |
@@ -26,12 +27,27 @@ creator-portal does, and fails on a `null` anywhere but a count.
 | `src/oauth.rs` | Login Kit's non-standard OAuth: `client_key`, hex PKCE, the secret on every call |
 | `src/media.rs` | Video type and size checks, the MP4 duration, TikTok's chunk plan |
 | `src/history.rs` | What was sent from this machine, so a file is not posted twice |
-| `src/store.rs` | The vault entries: the one seam that knows where secrets live |
+| `src/store.rs` | The vault entries: the one seam that knows where secrets live, and which a profile's are (`Entries::of`) |
 | `src/tiktok.rs` | Endpoints, scopes, privacy levels, the declarations TikTok requires |
 | `docs/api.md` | Every endpoint and tool, how it answers, and the traps |
 | `docs/*.html` | The home, privacy and terms pages at https://piekstra.github.io/tiktok-cli/, served from `main` `/docs`. TikTok's app form links to them, so their addresses stay. A change to what tiktok reads, keeps or sends changes `privacy.html` in the same commit |
 
 ## Rules from the owner
+
+- A config write goes through `Ctx::update_config` or `update_account`
+  (`config::update`, the locked read-modify-write), never load then save.
+  Network and keychain work comes first; the closure re-checks what that
+  work relied on.
+- A post history moves, goes and gains a post's first record only under the
+  config's lock (`Host::settle_history`, `Ctx::record_post`), so it is never
+  written under a name that is gone. That record comes before the upload.
+- Every command that touches an account or its credentials requires
+  `--profile <NAME>` (cli-common DESIGN.md §2.5): no default profile, no
+  `TIKTOK_PROFILE`, no config value that picks one, a lone profile never
+  picked. A new account command goes into `needs_profile` in
+  `src/commands/mod.rs` as `true`; `tests/cli_surface.rs`'s
+  `ACCOUNT_COMMANDS` lists it. Messages that name such a command build it
+  with `crate::cmd`, which puts the profile in.
 
 - Post through TikTok's official APIs only. No automated follows, likes or
   comments on other people's posts. Replying to comments on the account's
@@ -56,7 +72,8 @@ creator-portal does, and fails on a `null` anywhere but a count.
 (honored only with it) points every host at the mock in `tests/support`,
 which serves Login Kit, the Content Posting and Display APIs, and the MCP
 server. `tests/e2e.rs` signs in through the real loopback listener by
-answering the redirect itself. Each test gets its own config directory,
+answering the redirect itself. Each test gets its own `HOME` (the
+config's lock is under it) and config directory,
 named with an atomic counter. Fixtures are invented
 (`tests/fixtures/README.md`); `tests/no_personal_data.rs` enforces it.
 
@@ -73,5 +90,5 @@ numbers inside `reply_list`.
 `make verify` is the gate and mirrors CI. No release without the owner.
 Release by pushing a tag `v*` matching `Cargo.toml`'s version
 (`.github/workflows/release.yml`). Install with `make install`, which signs
-the binary; run `tiktok auth key` once with someone at the screen after each
-new binary.
+the binary; run `tiktok --profile <NAME> auth key` once with someone at the
+screen after each new binary.

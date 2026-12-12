@@ -55,11 +55,11 @@ pub struct Plan {
 impl Plan {
     pub fn from_args(a: &CreateArgs) -> Result<Plan, CliError> {
         if a.publish_at.is_some() {
-            return Err(CliError::Usage(
-                "TikTok's API has no scheduling: run `posts create` at the time the post should \
-                 go up (a calendar runner or launchd does the waiting)"
-                    .into(),
-            ));
+            return Err(CliError::Usage(format!(
+                "TikTok's API has no scheduling: run `{}` at the time the post should go up (a \
+                 calendar runner or launchd does the waiting)",
+                crate::cmd("posts create")
+            )));
         }
         let caption = match (&a.caption, &a.caption_file) {
             (Some(c), _) => Some(c.clone()),
@@ -207,6 +207,8 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
     }
     let sha = history::file_sha256(&a.video)?;
     let history = ctx.history()?;
+    let (profile, cfg) = ctx.account()?;
+    let entries = ctx.entries()?;
     if !a.again {
         if let Some(prev) = history.by_hash(&sha)? {
             return Err(CliError::Usage(format!(
@@ -217,8 +219,23 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
                 prev.publish_id
             )));
         }
+        if let Some(old) = ctx.unadopted_history(&cfg)? {
+            if let Some(prev) = old.by_hash(&sha)? {
+                return Err(CliError::Usage(format!(
+                    "{} was sent before ({}, {}, publish id {}) by the account tiktok used \
+                     before profiles, which no profile has adopted and may be this one",
+                    a.video.display(),
+                    prev.created_at,
+                    prev.status,
+                    prev.publish_id
+                ))
+                .with_remedy(format!(
+                    "`{BIN} profiles adopt <NAME>` names that account; pass --again to send the \
+                     video from this one"
+                )));
+            }
+        }
     }
-    let cfg = ctx.config()?;
     let parts = ctx.parts()?;
     let session = ctx.session(&parts)?;
     let scope = if plan.draft {
@@ -314,7 +331,9 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
         status: "uploading".into(),
         ..Record::default()
     };
-    history.put(&record)?;
+    // The video goes only after this: stopped here, TikTok has no post.
+    ctx.record_post(&profile, &entries, &cfg, &record, a.again)
+        .inspect_err(|_| eprintln!("note: nothing was sent to TikTok"))?;
     dto["publish_id"] = json!(publish_id);
 
     upload(
@@ -342,13 +361,13 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
             record.status = o.status.to_string();
             record.post_id = o.id.clone();
             record.url = o.url.clone();
-            history.put(&record)?;
+            ctx.update_post(&record);
             output::emit(ctx.json(), "post-create", dto, |v| render_plan(v, false));
             Ok(())
         }
         Err(e) => {
             record.status = "failed".into();
-            history.put(&record)?;
+            ctx.update_post(&record);
             Err(e)
         }
     }
@@ -426,8 +445,8 @@ fn render_plan(v: &Value, dry: bool) {
              address"
         ),
         _ => println!(
-            "TikTok is still processing it (publish id {publish_id}); `{BIN} posts status \
-             {publish_id}` reads it later"
+            "TikTok is still processing it (publish id {publish_id}); `{}` reads it later",
+            crate::cmd(&format!("posts status {publish_id}"))
         ),
     }
 }
@@ -474,7 +493,7 @@ pub fn upload<T: Transport>(
                         "TikTok's upload address expired (it lasts an hour); nothing was posted"
                             .into(),
                     )
-                    .with_remedy(format!("`{BIN} posts create` again")))
+                    .with_remedy(format!("`{}` again", crate::cmd("posts create"))))
                 }
                 status => {
                     return Err(CliError::Upstream(format!(
@@ -644,7 +663,7 @@ fn status(ctx: &Ctx, a: &StatusCmdArgs) -> Result<(), CliError> {
         }
         (None, None) => unreachable!("clap requires one"),
     };
-    let cfg = ctx.config()?;
+    let (_, cfg) = ctx.account()?;
     let parts = ctx.parts()?;
     let session = ctx.session(&parts)?;
     let wait = if a.wait {
@@ -677,7 +696,7 @@ fn status(ctx: &Ctx, a: &StatusCmdArgs) -> Result<(), CliError> {
                 r.status = o.status.into();
                 r.post_id = o.id.clone().or(r.post_id);
                 r.url = o.url.clone().or(r.url);
-                history.put(&r)?;
+                ctx.update_post(&r);
             }
             output::emit(ctx.json(), "post-create", dto, |v| {
                 println!(
@@ -699,7 +718,7 @@ fn status(ctx: &Ctx, a: &StatusCmdArgs) -> Result<(), CliError> {
             if !record.video.is_empty() {
                 let mut r = record.clone();
                 r.status = "failed".into();
-                history.put(&r)?;
+                ctx.update_post(&r);
             }
             Err(e)
         }
@@ -718,8 +737,9 @@ pub fn check_publish_id(id: &str) -> Result<(), CliError> {
         Ok(())
     } else {
         Err(CliError::Usage(format!(
-            "`{}` is not a TikTok publish id (`posts create` answers one)",
-            one_line(id, 70)
+            "`{}` is not a TikTok publish id (`{}` answers one)",
+            one_line(id, 70),
+            crate::cmd("posts create")
         )))
     }
 }
@@ -802,7 +822,7 @@ fn list(ctx: &Ctx, a: &ListArgs) -> Result<(), CliError> {
         ),
         None => None,
     };
-    let cfg = ctx.config()?;
+    let (_, cfg) = ctx.account()?;
     let parts = ctx.parts()?;
     let session = ctx.session(&parts)?;
     session.require_scope("video.list", "listing posts")?;
@@ -867,7 +887,10 @@ fn list(ctx: &Ctx, a: &ListArgs) -> Result<(), CliError> {
         .collect();
     output::table(&rows);
     if let Some(c) = &page.next_cursor {
-        ctx.note(format!("more: `{BIN} posts list --cursor {c}`"));
+        ctx.note(format!(
+            "more: `{}`",
+            crate::cmd(&format!("posts list --cursor {c}"))
+        ));
     }
     ctx.note("(public posts only: TikTok's API does not list private posts or drafts)");
     Ok(())
@@ -896,7 +919,7 @@ fn in_range(v: &Value, range: &pk_cli_core::RangeArgs) -> Range {
 
 fn get(ctx: &Ctx, id: &str) -> Result<(), CliError> {
     tiktok::check_video_id(id)?;
-    let cfg = ctx.config()?;
+    let (_, cfg) = ctx.account()?;
     let parts = ctx.parts()?;
     let session = ctx.session(&parts)?;
     session.require_scope("video.list", "reading a post")?;

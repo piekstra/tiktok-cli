@@ -37,13 +37,14 @@ pub fn registration(ctx: &Ctx) -> Result<(), CliError> {
                 format!("Login Kit, Desktop redirect URI: {redirect} (or http://127.0.0.1:*/callback for any port)."),
                 "Scopes: user.info.basic, user.info.profile, user.info.stats, video.list, video.upload, video.publish.".to_string(),
                 "Switch the app to Sandbox, Create Sandbox, Apply changes, and under Target users add the TikTok account that posts.".to_string(),
-                format!("Copy the Client key and Client secret from Credentials: `{BIN} auth set-client --client-key <KEY> --stdin` with the secret on standard input."),
-                format!("`{BIN} auth login`, signed in to TikTok as the target user."),
+                format!("Add a profile for the account: `{BIN} profiles add <NAME>`. One app serves every profile."),
+                format!("Copy the Client key and Client secret from Credentials: `{BIN} auth set-client --client-key <KEY> --stdin` with the secret on standard input; one app serves every profile."),
+                format!("`{BIN} --profile <NAME> auth login`, signed in to TikTok as the target user."),
             ],
-            "comments": format!("Comments need no app: `{BIN} auth login --comments` signs in to TikTok's Social MCP server, which registers tiktok as a client the first time."),
+            "comments": format!("Comments need no app: `{BIN} --profile <NAME> auth login --comments` signs in to TikTok's Social MCP server, which registers tiktok as a client the first time."),
             "limits": [
                 "An app TikTok has not audited posts directly only as only-me, and only to an account set to private; TikTok's audit does not take a tool for posting to your own accounts.",
-                "A draft (`posts create --draft`) lands in the TikTok app's inbox, where the post is finished with its caption and audience.",
+                "A draft (`tiktok --profile <NAME> posts create --draft`) lands in the TikTok app's inbox, where the post is finished with its caption and audience.",
             ],
         }),
         |v| {
@@ -73,11 +74,13 @@ pub fn info(ctx: &Ctx) -> Result<(), CliError> {
             required: true,
             method: "browser-session".into(),
             login_hint: Some(format!(
-                "{BIN} registration; {BIN} auth set-client --client-key <KEY> --stdin; {BIN} auth login"
+                "{BIN} registration; {BIN} profiles add <NAME>; {BIN} auth set-client \
+                 --client-key <KEY> --stdin; {BIN} --profile <NAME> auth login"
             )),
         },
         &[
             "auth", "account", "accounts", "posts", "comments", "social", "api", "config",
+            "profiles",
         ],
     )
     .with_profiles(&[pk_cli_social::PROFILE])

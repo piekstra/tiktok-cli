@@ -1,5 +1,7 @@
 //! What this machine has sent to TikTok: one record per `posts create`, in
-//! `history.json` beside the config (owner-only). It keeps the same video
+//! a file per profile beside the config (owner-only): `history-<profile>.json`,
+//! or `history.json` for the profile that adopted the sign-in from before
+//! profiles, which keeps the history that version wrote. It keeps the same video
 //! from going up twice by accident, lets `posts status` name a post by its
 //! file, and remembers the publish id TikTok answers before a post has an
 //! id of its own.
@@ -39,11 +41,61 @@ pub struct History {
 }
 
 impl History {
-    /// The history beside `config` (`~/.config/tiktok/config.json`).
-    pub fn beside(config: &Path) -> History {
+    /// Profile `profile`'s history beside `config`
+    /// (`~/.config/tiktok/config.json`); `adopted` for the profile that
+    /// adopted the sign-in from before profiles.
+    pub fn beside(config: &Path, profile: &str, adopted: bool) -> History {
         let dir = config.parent().unwrap_or(Path::new("."));
+        let file = if adopted {
+            "history.json".to_string()
+        } else {
+            format!("history-{profile}.json")
+        };
         History {
-            path: dir.join("history.json"),
+            path: dir.join(file),
+        }
+    }
+
+    /// The history 0.1 kept, `history.json`: the adopted profile's.
+    pub fn before_profiles(config: &Path) -> History {
+        History::beside(config, "", true)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Move this history to `to`'s file, for `profiles rename`. Nothing to
+    /// move is not an error; a history already at `to` is, since one would
+    /// overwrite the other.
+    pub fn move_to(&self, to: &History) -> Result<(), CliError> {
+        if self.path == to.path || !self.path.exists() {
+            return Ok(());
+        }
+        if to.path.exists() {
+            return Err(CliError::Usage(format!(
+                "{} exists already; move it aside first",
+                to.path.display()
+            )));
+        }
+        std::fs::rename(&self.path, &to.path).map_err(|e| {
+            CliError::Other(format!(
+                "moving {} to {}: {e}",
+                self.path.display(),
+                to.path.display()
+            ))
+        })
+    }
+
+    /// Remove this history, for `profiles remove`. Whether there was one.
+    pub fn remove(&self) -> Result<bool, CliError> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(CliError::Other(format!(
+                "removing {}: {e}",
+                self.path.display()
+            ))),
         }
     }
 
@@ -125,7 +177,11 @@ mod tests {
     fn records_are_added_replaced_and_found() {
         let dir = std::env::temp_dir().join(format!("tiktok-history-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let h = History::beside(&dir.join("config.json"));
+        let h = History::beside(&dir.join("config.json"), "work", false);
+        assert!(h.path().ends_with("history-work.json"));
+        assert!(History::beside(&dir.join("config.json"), "home", true)
+            .path()
+            .ends_with("history.json"));
         assert!(h.records().unwrap().is_empty());
         let mut r = Record {
             publish_id: "v_inbox_file~v2.1".into(),

@@ -55,6 +55,8 @@ pub struct State {
     pub capped: bool,
     /// The MCP session the server knows.
     pub session: Option<String>,
+    /// Run once while a post's init is being answered.
+    pub on_init: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub struct Mock {
@@ -241,6 +243,11 @@ fn route(req: &Req, state: &Arc<Mutex<State>>, root: &str) -> Answer {
         return social(req, rest, state);
     }
     let mut s = state.lock().unwrap();
+    if p.ends_with("/video/init/") {
+        if let Some(run) = s.on_init.take() {
+            run();
+        }
+    }
     match (req.method.as_str(), p.as_str()) {
         ("POST", "/v2/oauth/token/") => return token(req, &mut s),
         ("POST", "/v2/oauth/revoke/") => return answer(200, "{}"),

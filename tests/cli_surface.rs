@@ -28,10 +28,36 @@ fn tmp() -> std::path::PathBuf {
 fn tt() -> Command {
     let mut cmd = support_bin::command();
     cmd.env("TIKTOK_KEYCHAIN_SERVICE", "piekstra.tiktok.hermetic-tests")
+        // The config's lock is under HOME whatever XDG_CONFIG_HOME says.
+        .env("HOME", tmp())
         .env("XDG_CONFIG_HOME", tmp())
         .env("TIKTOK_TEST_ROOT", "http://127.0.0.1:9")
         .env_remove("TIKTOK_CONFIG")
         .env_remove("NO_COLOR");
+    cmd
+}
+
+/// A config directory with the profiles `names` configured.
+fn seeded(names: &[&str]) -> std::path::PathBuf {
+    let dir = tmp();
+    std::fs::create_dir_all(dir.join("tiktok")).unwrap();
+    let profiles: serde_json::Map<String, Value> = names
+        .iter()
+        .map(|n| (n.to_string(), serde_json::json!({})))
+        .collect();
+    std::fs::write(
+        dir.join("tiktok").join("config.json"),
+        serde_json::json!({ "profiles": profiles }).to_string(),
+    )
+    .unwrap();
+    dir
+}
+
+/// `tiktok --profile work` over a config with that profile.
+fn ttp() -> Command {
+    let mut cmd = tt();
+    cmd.env("XDG_CONFIG_HOME", seeded(&["work"]))
+        .args(["--profile", "work"]);
     cmd
 }
 
@@ -62,6 +88,11 @@ const COMMANDS: &[&str] = &[
     "config show",
     "config set",
     "config unset",
+    "profiles list",
+    "profiles add",
+    "profiles rename",
+    "profiles remove",
+    "profiles adopt",
     "self-update",
     "completions",
     "info",
@@ -115,9 +146,10 @@ fn no_color_env_is_accepted() {
 
 #[test]
 fn status_logged_out_reads_nothing() {
-    let out = tt().args(["auth", "status", "--json"]).assert().success();
+    let out = ttp().args(["auth", "status", "--json"]).assert().success();
     let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(v["schema"], "auth-status/v1");
+    assert_eq!(v["profile"], "work");
     assert_eq!(v["authenticated"], false);
     assert_eq!(v["posting"]["signed_in"], false);
     assert_eq!(v["comments"]["signed_in"], false);
@@ -125,27 +157,31 @@ fn status_logged_out_reads_nothing() {
 
 #[test]
 fn a_read_without_an_app_or_sign_in_is_exit_2_or_3() {
-    let out = tt().args(["posts", "list", "--json"]).assert().code(2);
+    let out = ttp().args(["posts", "list", "--json"]).assert().code(2);
     assert_eq!(error_of(&out)["error"]["code"], "usage");
-    let cfg = tmp();
+    assert!(error_of(&out)["error"]["remedy"]
+        .as_str()
+        .unwrap()
+        .contains("tiktok auth set-client"));
+    let cfg = seeded(&["work"]);
     tt().env("XDG_CONFIG_HOME", &cfg)
         .args(["config", "set", "client_key", "awexamplekey0001"])
         .assert()
         .success();
     let out = tt()
         .env("XDG_CONFIG_HOME", &cfg)
-        .args(["posts", "list", "--json"])
+        .args(["--profile", "work", "posts", "list", "--json"])
         .assert()
         .code(3);
     assert_eq!(error_of(&out)["error"]["reason"], "no_credential");
-    let out = tt()
+    let out = ttp()
         .args(["comments", "unanswered", "--json"])
         .assert()
         .code(3);
     assert!(error_of(&out)["error"]["remedy"]
         .as_str()
         .unwrap()
-        .contains("--comments"));
+        .contains("tiktok --profile work auth login --comments"));
 }
 
 #[test]
@@ -203,21 +239,39 @@ fn bad_arguments_fail_before_anything_is_read() {
             "x",
         ],
         vec!["social", "call", "account_user_comment_reply_create"],
-        vec!["config", "set", "client_key", "no"],
-        vec!["config", "set", "port", "http"],
-        vec!["config", "set", "scopes", "video.everything"],
-        vec!["auth", "set-client"],
         vec!["auth", "login", "--scopes", "nope"],
         vec!["api", "GET", "v2/user/info/"],
     ] {
-        let out = tt().args(&args).arg("--json").assert();
+        // With a profile, so the argument's own check is what refuses.
+        let out = ttp().args(&args).arg("--json").assert();
         let code = out.get_output().status.code();
         assert!(
             matches!(code, Some(2) | Some(4)),
             "{args:?} exited {code:?}: {}",
             String::from_utf8_lossy(&out.get_output().stdout)
         );
+        let err = error_of(&out);
+        assert!(
+            !err["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("needs `--profile"),
+            "{args:?} was refused for its profile: {err}"
+        );
     }
+    for args in [
+        vec!["config", "set", "client_key", "no"],
+        vec!["config", "set", "port", "http"],
+        vec!["config", "set", "scopes", "video.everything"],
+    ] {
+        tt().args(&args).arg("--json").assert().code(2);
+    }
+    // `auth set-client` needs no profile: its own check refuses it.
+    let out = tt().args(["auth", "set-client", "--json"]).assert().code(2);
+    assert!(!error_of(&out)["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--profile"));
 }
 
 #[test]
@@ -227,7 +281,7 @@ fn a_long_caption_is_refused_in_utf16_units() {
     std::fs::write(&video, b"not really a video").unwrap();
     // 1,101 emoji are 2,202 UTF-16 units: over TikTok's 2,200.
     let caption = "🎄".repeat(1101);
-    let out = tt()
+    let out = ttp()
         .args([
             "posts",
             "create",
@@ -267,7 +321,7 @@ fn writes_need_force_without_a_terminal() {
         ],
         vec!["api", "POST", "/v2/video/list/"],
     ] {
-        let out = tt().args(&args).arg("--json").assert().code(6);
+        let out = ttp().args(&args).arg("--json").assert().code(6);
         assert_eq!(
             error_of(&out)["error"]["code"],
             "confirmation_required",
@@ -306,4 +360,166 @@ fn config_round_trips() {
         .success();
     let r: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
     assert_eq!(r["redirect_uri"], "http://127.0.0.1:53700/callback");
+}
+
+/// Every command that acts on an account, as the tests run it.
+const ACCOUNT_COMMANDS: &[&[&str]] = &[
+    &["auth", "login"],
+    &["auth", "status"],
+    &["auth", "logout"],
+    &["auth", "key", "--no-dialog"],
+    &["account"],
+    &["accounts", "list"],
+    &["posts", "create", "clip.mp4", "--draft"],
+    &["posts", "status", "v_inbox_file~v2.1"],
+    &["posts", "list"],
+    &["posts", "get", "7000000000000000001"],
+    &["comments", "list", "7000000000000000001"],
+    &["comments", "unanswered"],
+    &[
+        "comments",
+        "reply",
+        "7000000000000000001",
+        "7100000000000000001",
+        "hi",
+    ],
+    &["social", "tools"],
+    &["social", "call", "business_video_list_get"],
+    &["api", "GET", "/v2/user/info/"],
+];
+
+#[test]
+fn an_account_command_without_profile_exits_2_listing_the_profiles() {
+    let cfg = seeded(&["work", "home"]);
+    for args in ACCOUNT_COMMANDS {
+        let out = tt()
+            .env("XDG_CONFIG_HOME", &cfg)
+            .args(*args)
+            .arg("--json")
+            .assert()
+            .code(2);
+        let err = error_of(&out);
+        assert_eq!(err["error"]["code"], "usage", "{args:?}");
+        let text = err.to_string();
+        assert!(
+            text.contains("--profile") && text.contains("home") && text.contains("work"),
+            "{args:?}: {text}"
+        );
+        // Text mode says the same on stderr.
+        let out = tt()
+            .env("XDG_CONFIG_HOME", &cfg)
+            .args(*args)
+            .assert()
+            .code(2);
+        let stderr = String::from_utf8_lossy(&out.get_output().stderr);
+        assert!(stderr.contains("home, work"), "{args:?}: {stderr}");
+    }
+    // No vault was opened for any of them.
+    assert!(!cfg.join("tiktok").join("vault").exists());
+}
+
+#[test]
+fn with_no_profiles_the_error_names_add_and_adopt() {
+    let out = tt().args(["posts", "list", "--json"]).assert().code(2);
+    let err = error_of(&out);
+    let remedy = err["error"]["remedy"].as_str().unwrap();
+    for command in ["tiktok profiles add <NAME>", "tiktok profiles adopt <NAME>"] {
+        assert!(remedy.contains(command), "{err}");
+    }
+}
+
+#[test]
+fn an_unknown_or_malformed_profile_exits_2() {
+    for name in ["studio", "Work", "a/b", ""] {
+        let out = tt()
+            .env("XDG_CONFIG_HOME", seeded(&["work"]))
+            .args(["--profile", name, "account", "--json"])
+            .assert()
+            .code(2);
+        assert_eq!(error_of(&out)["error"]["code"], "usage", "{name:?}");
+    }
+}
+
+#[test]
+fn the_environment_picks_no_profile() {
+    tt().env("XDG_CONFIG_HOME", seeded(&["work"]))
+        .env("TIKTOK_PROFILE", "work")
+        .args(["account", "--json"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn profile_free_commands_run_without_it() {
+    let cfg = seeded(&["work"]);
+    for args in [
+        vec!["info"],
+        vec!["registration", "--json"],
+        vec!["completions", "bash"],
+        vec!["config", "path"],
+        vec!["config", "show", "--json"],
+        vec!["config", "set", "port", "53700"],
+        vec!["config", "unset", "port"],
+        vec!["auth", "set-client", "--client-key", "awexamplekey0001"],
+        vec!["profiles", "list", "--json"],
+        vec!["--version"],
+        vec!["--help"],
+        vec!["self-update", "--help"],
+    ] {
+        tt().env("XDG_CONFIG_HOME", &cfg)
+            .args(&args)
+            .assert()
+            .success();
+    }
+}
+
+#[test]
+fn profiles_add_list_rename_remove_through_the_binary() {
+    let cfg = tmp();
+    let run = |args: &[&str]| {
+        tt().env("XDG_CONFIG_HOME", &cfg)
+            .args(args)
+            .arg("--json")
+            .assert()
+    };
+    let list = |out: assert_cmd::assert::Assert| -> Vec<String> {
+        let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(v["schema"], "profile-list/v1");
+        v["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(list(run(&["profiles", "list"]).success()).is_empty());
+    let out = run(&["profiles", "add", "work"]).success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["schema"], "profile-change/v1");
+    assert_eq!(v["action"], "added");
+    run(&["profiles", "add", "home"]).success();
+    run(&["profiles", "add", "work"]).code(2);
+    run(&["profiles", "add", "Bad Name"]).code(2);
+    assert_eq!(list(run(&["profiles", "list"]).success()), ["home", "work"]);
+    run(&["profiles", "rename", "work", "studio"]).success();
+    assert_eq!(
+        list(run(&["profiles", "list"]).success()),
+        ["home", "studio"]
+    );
+    // Remove asks first; with --json and no terminal it cannot.
+    run(&["profiles", "remove", "home"]).code(6);
+    run(&["profiles", "remove", "home", "--force"]).success();
+    assert_eq!(list(run(&["profiles", "list"]).success()), ["studio"]);
+    // The renamed profile is the one a command now runs as.
+    let out = run(&["--profile", "studio", "auth", "status"]).success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["profile"], "studio");
+    run(&["--profile", "work", "auth", "status"]).code(2);
+}
+
+#[test]
+fn adopt_with_nothing_from_before_profiles_is_exit_2() {
+    tt().args(["profiles", "adopt", "home", "--json"])
+        .assert()
+        .code(2);
 }

@@ -56,8 +56,9 @@ fn tools(ctx: &Ctx) -> Result<(), CliError> {
 fn call(ctx: &Ctx, tool: &str, data: Option<&str>) -> Result<(), CliError> {
     if !reads(tool) {
         return Err(CliError::Usage(format!(
-            "`{tool}` is not a read: `social call` calls only tools named `…_get`; replies go \
-             through `comments reply`"
+            "`{tool}` is not a read: only tools named `…_get` are called; replies go through \
+             `{}`",
+            crate::cmd("comments reply")
         )));
     }
     let args: Map<String, Value> = match data {

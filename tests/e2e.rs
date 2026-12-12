@@ -64,6 +64,9 @@ fn nulls_outside_counts(v: &Value) -> usize {
 
 const SERVICE: &str = "piekstra.tiktok.hermetic-tests";
 
+/// The profile every test signs in as, unless it names another.
+const PROFILE: &str = "work";
+
 struct Env {
     mock: Mock,
     config: std::path::PathBuf,
@@ -96,18 +99,37 @@ impl Env {
             .args(["config", "set", "port", &free_port().to_string()])
             .assert()
             .success();
+        env.tt()
+            .args(["profiles", "add", PROFILE])
+            .assert()
+            .success();
         env
     }
 
     fn vars(&self) -> Vec<(&'static str, String)> {
         vec![
             ("TIKTOK_KEYCHAIN_SERVICE", SERVICE.into()),
+            // The config's lock is under HOME whatever XDG_CONFIG_HOME says.
+            ("HOME", self.config.join("home").display().to_string()),
             ("XDG_CONFIG_HOME", self.config.display().to_string()),
             ("TIKTOK_TEST_ROOT", self.mock.root.clone()),
         ]
     }
 
+    /// `tiktok --profile work`.
     fn tt(&self) -> Command {
+        self.tt_as(PROFILE)
+    }
+
+    /// `tiktok --profile <profile>`.
+    fn tt_as(&self, profile: &str) -> Command {
+        let mut cmd = self.bare();
+        cmd.args(["--profile", profile]);
+        cmd
+    }
+
+    /// `tiktok` with no profile.
+    fn bare(&self) -> Command {
         let mut cmd = support_bin::command();
         for (k, v) in self.vars() {
             cmd.env(k, v);
@@ -121,6 +143,26 @@ impl Env {
         serde_json::from_slice(&out.get_output().stdout).unwrap()
     }
 
+    fn json_as(&self, profile: &str, args: &[&str]) -> Value {
+        let out = self
+            .tt_as(profile)
+            .args(args)
+            .arg("--json")
+            .assert()
+            .success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    }
+
+    fn fails_as(&self, profile: &str, args: &[&str], code: i32) -> Value {
+        let out = self
+            .tt_as(profile)
+            .args(args)
+            .arg("--json")
+            .assert()
+            .code(code);
+        serde_json::from_slice(&out.get_output().stdout).unwrap_or(Value::Null)
+    }
+
     fn fails(&self, args: &[&str], code: i32) -> Value {
         let out = self.tt().args(args).arg("--json").assert().code(code);
         serde_json::from_slice(&out.get_output().stdout).unwrap_or(Value::Null)
@@ -129,12 +171,23 @@ impl Env {
     /// `auth login [extra]`, answering TikTok's redirect the way the
     /// browser would: the printed address's `state`, and the code.
     fn sign_in(&self, extra: &[&str]) -> Value {
+        self.sign_in_as(PROFILE, extra)
+    }
+
+    fn sign_in_as(&self, profile: &str, extra: &[&str]) -> Value {
         let mut cmd = StdCommand::new(support_bin::path());
         for (k, v) in self.vars() {
             cmd.env(k, v);
         }
         let mut child = cmd
-            .args(["auth", "login", "--no-browser", "--json"])
+            .args([
+                "--profile",
+                profile,
+                "auth",
+                "login",
+                "--no-browser",
+                "--json",
+            ])
             .args(extra)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -178,7 +231,8 @@ impl Env {
     }
 
     fn with_client(self) -> Env {
-        self.tt()
+        // The app is shared by every profile: no --profile.
+        self.bare()
             .args([
                 "auth",
                 "set-client",
@@ -566,4 +620,330 @@ fn logout_comments_keeps_the_posting_sign_in() {
     let all = env.json(&["auth", "logout"]);
     assert_eq!(all["removed"], serde_json::json!(["posting"]));
     env.fails(&["posts", "list"], 3);
+}
+
+#[test]
+fn profiles_keep_their_sign_ins_apart() {
+    let env = Env::signed_in();
+    env.bare()
+        .args(["profiles", "add", "home"])
+        .assert()
+        .success();
+    // The other profile is not signed in: the app is shared, the sign-in
+    // is not.
+    let status = env.json_as("home", &["auth", "status"]);
+    assert_eq!(status["profile"], "home");
+    assert_eq!(status["posting"]["signed_in"], false);
+    assert_eq!(status["client_secret_stored"], true);
+    let err = env.fails_as("home", &["account"], 3);
+    assert!(err["error"]["remedy"]
+        .as_str()
+        .unwrap()
+        .contains("tiktok --profile home auth login"));
+    // Signing out one leaves the other signed in, and --forget on it keeps
+    // the vault for the other.
+    let out = env.json_as("home", &["auth", "logout", "--forget"]);
+    assert_eq!(out["vault_kept_for"], serde_json::json!(["work"]));
+    let status = env.json(&["auth", "status", "--check"]);
+    assert_eq!(status["posting"]["session_valid"], true);
+    // Renamed, the profile keeps its sign-in.
+    env.bare()
+        .args(["profiles", "rename", "work", "studio"])
+        .assert()
+        .success();
+    let status = env.json_as("studio", &["auth", "status", "--check"]);
+    assert_eq!(status["posting"]["session_valid"], true);
+    assert_eq!(status["username"], "pixel.example");
+    env.fails(&["auth", "status"], 2);
+}
+
+#[test]
+fn adopt_names_the_sign_in_from_before_profiles() {
+    let env = Env::signed_in();
+    // Lay out what the version without profiles left: the sign-in in the
+    // bare `session` entry, the account at the top level of the config, no
+    // profiles.
+    let vault = tiktok::store::test_vault(&env.config.join("tiktok").join("vault"));
+    let session = vault.get("work/session").unwrap().unwrap();
+    vault.put("session", &session).unwrap();
+    vault.delete("work/session").unwrap();
+    let path = env.config.join("tiktok").join("config.json");
+    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let account = cfg["profiles"]["work"].as_object().unwrap().clone();
+    let top = cfg.as_object_mut().unwrap();
+    top.remove("profiles");
+    top.remove("config_version");
+    top.extend(account);
+    std::fs::write(&path, cfg.to_string()).unwrap();
+
+    let out = env
+        .bare()
+        .args(["profiles", "adopt", "home", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["action"], "adopted");
+    let status = env.json_as("home", &["auth", "status", "--check"]);
+    assert_eq!(status["posting"]["session_valid"], true);
+    assert_eq!(status["username"], "pixel.example");
+    assert_eq!(env.json_as("home", &["account"])["handle"], "pixel.example");
+    // The entry stayed where it was.
+    assert!(vault.contains("session").unwrap());
+    assert!(!vault.contains("home/session").unwrap());
+    // Adopting again changes nothing; under another name it is refused.
+    let v: Value = serde_json::from_slice(
+        &env.bare()
+            .args(["profiles", "adopt", "home", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(v["action"], "unchanged");
+    env.bare()
+        .args(["profiles", "adopt", "other", "--json"])
+        .assert()
+        .code(2);
+
+    // Forgetting it takes the account out of the rollback copy too.
+    let copy = path.with_file_name("config.json.pre-profiles");
+    assert!(std::fs::read_to_string(&copy)
+        .unwrap()
+        .contains("pixel.example"));
+    env.json_as("home", &["auth", "logout", "--forget"]);
+    let left = std::fs::read_to_string(&copy).unwrap();
+    assert!(left.contains("awexamplekey0001"));
+    assert!(!left.contains("pixel.example") && !left.contains("open_id"));
+}
+
+#[test]
+fn forget_keeps_a_sign_in_from_before_profiles_no_profile_adopted() {
+    let env = Env::signed_in();
+    // A 0.1 sign-in, not adopted yet, beside the new profile's.
+    let vault = tiktok::store::test_vault(&env.config.join("tiktok").join("vault"));
+    let session = vault.get("work/session").unwrap().unwrap();
+    vault.put("session", &session).unwrap();
+
+    let out = env.json(&["auth", "logout", "--forget"]);
+    assert_eq!(out["unadopted_sign_in_kept"], true);
+    assert_eq!(out["entries_cleared"], 0);
+    assert!(!vault.contains("work/session").unwrap());
+    // The earlier sign-in and the app's secret are still there, and adopting
+    // it works.
+    assert!(vault.contains("session").unwrap());
+    assert!(vault.contains("client-secret").unwrap());
+    env.bare()
+        .args(["profiles", "adopt", "home"])
+        .assert()
+        .success();
+    let status = env.json_as("home", &["auth", "status", "--check"]);
+    assert_eq!(status["posting"]["session_valid"], true);
+
+    // Once nothing else holds a sign-in, --forget clears the vault.
+    env.bare()
+        .args(["profiles", "remove", "work", "--force"])
+        .assert()
+        .success();
+    let out = env.json_as("home", &["auth", "logout", "--forget"]);
+    assert_eq!(out["unadopted_sign_in_kept"], false);
+    assert_eq!(out["vault_kept_for"], serde_json::json!([]));
+    assert!(!vault.contains("client-secret").unwrap());
+}
+
+/// Change the test config's JSON in place.
+fn edit_config(env: &Env, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    let path = env.config.join("tiktok").join("config.json");
+    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    change(cfg.as_object_mut().unwrap());
+    std::fs::write(&path, cfg.to_string()).unwrap();
+}
+
+#[test]
+fn a_video_0_1_sent_is_not_posted_again_by_an_unadopted_upgrade() {
+    use tiktok::history::{file_sha256, History, Record};
+    // 0.1's history, and the same account signed in again as `work`
+    // instead of adopted.
+    let env = Env::signed_in();
+    let video = env.video(1_000);
+    let old = History::before_profiles(&env.config.join("tiktok").join("config.json"));
+    old.put(&Record {
+        publish_id: "v_inbox_file~v2.1".into(),
+        mode: "draft".into(),
+        video: "clip.mp4".into(),
+        sha256: file_sha256(&video).unwrap(),
+        created_at: "2026-12-10T15:00:00Z".into(),
+        status: "draft".into(),
+        ..Record::default()
+    })
+    .unwrap();
+    let post = ["posts", "create", video.to_str().unwrap(), "--draft"];
+    let refused = || {
+        let e = env.fails(&[&post[..], &["--force"]].concat(), 2);
+        let remedy = e["error"]["remedy"].as_str().unwrap();
+        assert!(remedy.contains("profiles adopt") && remedy.contains("--again"));
+        assert!(env
+            .mock
+            .state
+            .lock()
+            .unwrap()
+            .bodies
+            .iter()
+            .all(|(line, _)| !line.contains("/v2/post/publish/")));
+    };
+    // 0.1's account unknown, then the same one under another app's open id.
+    refused();
+    edit_config(&env, |cfg| {
+        cfg.insert("username".into(), "pixel.example".into());
+        cfg.insert("open_id".into(), "_other-app".into());
+    });
+    refused();
+    // --again sends it; so does a video 0.1 never sent.
+    env.json(&[&post[..], &["--again", "--dry-run"]].concat());
+    let other = env.video(2_000);
+    env.json(&[
+        "posts",
+        "create",
+        other.to_str().unwrap(),
+        "--draft",
+        "--dry-run",
+    ]);
+    // Another account is not blocked.
+    edit_config(&env, |cfg| {
+        cfg.insert("username".into(), "other.example".into());
+    });
+    env.json(&[&post[..], &["--dry-run"]].concat());
+    // Nor is this one once a profile has the history.
+    edit_config(&env, |cfg| {
+        cfg.remove("username");
+        cfg.remove("open_id");
+    });
+    refused();
+    env.bare()
+        .args(["profiles", "adopt", "home"])
+        .assert()
+        .success();
+    env.json(&[&post[..], &["--dry-run"]].concat());
+    env.fails_as("home", &[&post[..], &["--force"]].concat(), 2);
+}
+
+#[test]
+fn profiles_add_names_adopt_while_0_1_left_something() {
+    let env = Env::new();
+    let add = |name: &str| {
+        let out = env
+            .bare()
+            .args(["profiles", "add", name, "--json"])
+            .assert()
+            .success();
+        serde_json::from_slice::<Value>(&out.get_output().stdout).unwrap();
+        String::from_utf8_lossy(&out.get_output().stderr).to_string()
+    };
+    assert!(!add("one").contains("adopt"));
+    // A sign-in alone, then a history alone.
+    let dir = env.config.join("tiktok");
+    let vault = tiktok::store::test_vault(&dir.join("vault"));
+    vault
+        .put("social-session", &pk_cli_secrets::Secret::new("{}"))
+        .unwrap();
+    assert!(add("two").contains("tiktok profiles adopt two"));
+    vault.delete("social-session").unwrap();
+    assert!(!add("three").contains("adopt"));
+    std::fs::write(dir.join("history.json"), "[]").unwrap();
+    assert!(add("four").contains("tiktok profiles adopt four"));
+    // --quiet hides it.
+    let out = env
+        .bare()
+        .args(["profiles", "add", "quiet", "--json", "--quiet"])
+        .assert()
+        .success();
+    assert_eq!(String::from_utf8_lossy(&out.get_output().stderr), "");
+    env.bare()
+        .args(["profiles", "adopt", "home"])
+        .assert()
+        .success();
+    assert!(!add("five").contains("adopt"));
+}
+
+#[test]
+fn a_post_stops_before_the_upload_when_its_profile_goes_meanwhile() {
+    for change in [
+        &["profiles", "rename", "work", "home"][..],
+        &["profiles", "remove", "work", "--force"],
+    ] {
+        let env = Env::signed_in();
+        let dir = env.config.join("tiktok");
+        // An earlier post, so there is a history to move or remove.
+        let first = env.video(1_000);
+        env.json(&[
+            "posts",
+            "create",
+            first.to_str().unwrap(),
+            "--draft",
+            "--force",
+        ]);
+        assert!(dir.join("history-work.json").exists());
+        let uploads = env.mock.state.lock().unwrap().ranges.len();
+
+        let mut run = env.bare();
+        run.args(change);
+        env.mock.state.lock().unwrap().on_init = Some(Box::new(move || {
+            run.assert().success();
+        }));
+        let video = env.video(2_000);
+        let e = env.fails(
+            &[
+                "posts",
+                "create",
+                video.to_str().unwrap(),
+                "--draft",
+                "--force",
+            ],
+            1,
+        );
+        assert!(e["error"]["message"].as_str().unwrap().contains("renamed"));
+        assert_eq!(env.mock.state.lock().unwrap().ranges.len(), uploads);
+        assert!(!dir.join("history-work.json").exists());
+        let moved = std::fs::read_to_string(dir.join("history-home.json"));
+        if change[1] == "rename" {
+            // The earlier record followed the name, alone.
+            let records: Value = serde_json::from_str(&moved.unwrap()).unwrap();
+            assert_eq!(records.as_array().unwrap().len(), 1);
+        } else {
+            assert!(moved.is_err());
+        }
+    }
+}
+
+#[test]
+fn set_client_waits_for_the_lock_a_forget_clears_the_vault_under() {
+    let env = Env::signed_in();
+    let lock = pk_cli_auth::refresh_lock::RefreshLock::at(
+        env.config.join("tiktok").join("token-refresh.lock"),
+    );
+    let mut cmd = StdCommand::new(support_bin::path());
+    for (k, v) in env.vars() {
+        cmd.env(k, v);
+    }
+    let mut child = lock
+        .hold(|| {
+            let mut child = cmd
+                .args(["auth", "set-client", "--stdin"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(b"synthetic-secret-two").unwrap();
+            drop(stdin);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert!(child.try_wait().unwrap().is_none());
+            Ok(child)
+        })
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let vault = tiktok::store::test_vault(&env.config.join("tiktok").join("vault"));
+    let stored = vault.get("client-secret").unwrap().unwrap();
+    assert_eq!(stored.expose(), "synthetic-secret-two");
 }

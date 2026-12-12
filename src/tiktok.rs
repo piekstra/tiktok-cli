@@ -32,19 +32,19 @@ pub const SCOPES: &[Scope] = &[
     },
     Scope {
         name: "user.info.stats",
-        for_what: "follower, like and video counts (`account`)",
+        for_what: "follower, like and video counts (`tiktok --profile <NAME> account`)",
     },
     Scope {
         name: "video.list",
-        for_what: "the public posts and their counts (`posts list`, `posts get`)",
+        for_what: "the public posts and their counts (`tiktok --profile <NAME> posts list`)",
     },
     Scope {
         name: "video.upload",
-        for_what: "sending a video to the TikTok app's inbox as a draft (`posts create --draft`)",
+        for_what: "sending a video to the TikTok app's inbox as a draft (`tiktok --profile <NAME> posts create --draft`)",
     },
     Scope {
         name: "video.publish",
-        for_what: "posting a video directly (`posts create --privacy …`)",
+        for_what: "posting a video directly (`tiktok --profile <NAME> posts create --privacy …`)",
     },
 ];
 
@@ -166,7 +166,8 @@ pub fn post_url(username: Option<&str>, id: &str) -> Option<String> {
 pub fn check_video_id(id: &str) -> Result<(), CliError> {
     if id.is_empty() || id.len() > 24 || !id.chars().all(|c| c.is_ascii_digit()) {
         return Err(CliError::Usage(format!(
-            "`{id}` is not a TikTok video id (digits; `tiktok posts list` shows them)"
+            "`{id}` is not a TikTok video id (digits; `{}` shows them)",
+            crate::cmd("posts list")
         )));
     }
     Ok(())

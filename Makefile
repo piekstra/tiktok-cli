@@ -51,23 +51,29 @@ dev:
 # with its key in a file there, and TIKTOK_TEST_ROOT points every TikTok host
 # at a closed local port.
 HERMETIC := TIKTOK_KEYCHAIN_SERVICE=piekstra.tiktok.hermetic-tests \
+	HOME=$(CURDIR)/target/smoke-config/home \
 	XDG_CONFIG_HOME=$(CURDIR)/target/smoke-config TIKTOK_TEST_ROOT=http://127.0.0.1:9
 smoke: build
 	@./target/debug/$(BIN) --version >/dev/null
 	@./target/debug/$(BIN) info >/dev/null
 	@./target/debug/$(BIN) completions bash >/dev/null
 	@rm -rf target/smoke-config
-	@$(HERMETIC) ./target/debug/$(BIN) auth status --json >/dev/null
-	@$(HERMETIC) ./target/debug/$(BIN) posts list --json >/dev/null 2>&1; \
+	@$(HERMETIC) ./target/debug/$(BIN) auth status --json >/dev/null 2>&1; \
+		test $$? -eq 2 || { echo "smoke: a command without --profile did not exit 2"; exit 1; }
+	@$(HERMETIC) ./target/debug/$(BIN) profiles add smoke >/dev/null 2>&1
+	@$(HERMETIC) ./target/debug/$(BIN) profiles list --json >/dev/null
+	@$(HERMETIC) ./target/debug/$(BIN) --profile smoke auth status --json >/dev/null
+	@$(HERMETIC) ./target/debug/$(BIN) --profile smoke posts list --json >/dev/null 2>&1; \
 		test $$? -eq 2 || { echo "smoke: a read without an app did not exit 2"; exit 1; }
-	@$(HERMETIC) ./target/debug/$(BIN) comments unanswered --json >/dev/null 2>&1; \
+	@$(HERMETIC) ./target/debug/$(BIN) --profile smoke comments unanswered --json >/dev/null 2>&1; \
 		test $$? -eq 3 || { echo "smoke: a read without a sign-in did not exit 3"; exit 1; }
-	@$(HERMETIC) ./target/debug/$(BIN) comments reply 7000000000000000001 7100000000000000001 hi --json >/dev/null 2>&1; \
+	@$(HERMETIC) ./target/debug/$(BIN) --profile smoke comments reply 7000000000000000001 7100000000000000001 hi --json >/dev/null 2>&1; \
 		test $$? -eq 6 || { echo "smoke: a write without --force did not exit 6"; exit 1; }
 	@for c in "auth login" "auth status" "auth logout" "auth set-client" "auth key" registration \
 		account "accounts list" "posts create" "posts status" "posts list" "posts get" \
 		"comments list" "comments unanswered" "comments reply" "social tools" "social call" api \
-		"config show" "config set" "config unset" "config path" self-update; do \
+		"config show" "config set" "config unset" "config path" "profiles list" "profiles add" \
+		"profiles rename" "profiles remove" "profiles adopt" self-update; do \
 		./target/debug/$(BIN) $$c --help >/dev/null || exit 1; done
 	@echo "smoke ok"
 
