@@ -724,13 +724,31 @@ fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
     let home = env.config.join("shell-home");
     std::fs::create_dir_all(home.join(".config")).unwrap();
     std::os::unix::fs::symlink(&dir, home.join(".config/tiktok")).unwrap();
-    let run = |script: &str| {
-        let status = StdCommand::new("sh")
-            .args(["-e", "-c", script])
+    let sh = |script: &str| {
+        StdCommand::new("sh")
+            .args(["-c", script])
             .env("HOME", &home)
-            .status()
-            .unwrap();
-        assert!(status.success(), "{script}");
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    let files = || {
+        let mut all: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+            .collect();
+        all.sort();
+        all
+    };
+    // Each block works once; run again, it stops and changes nothing.
+    let run = |script: &str| {
+        assert!(sh(script), "{script}");
+        let after = files();
+        assert!(!sh(script), "ran twice: {script}");
+        assert_eq!(files(), after, "{script}");
     };
     run(&steps[0]);
     assert_eq!(read("config.json"), of_0_1);
@@ -783,6 +801,19 @@ fn the_rollback_steps_lead_to_0_1_and_back_to_every_profile() {
         .assert()
         .success();
     assert_eq!(read("config.json.pre-profiles"), by_0_1);
+
+    // With no copy of 0.1's, the config is saved and left for 0.1, and the
+    // way back is the same.
+    std::fs::remove_file(dir.join("config.json.pre-profiles")).unwrap();
+    let started_by_0_2 = read("config.json");
+    for _ in 0..2 {
+        assert!(!sh(&steps[0]));
+        assert_eq!(read("config.json"), started_by_0_2);
+        assert_eq!(read("config.json.profiles"), started_by_0_2);
+    }
+    std::fs::write(dir.join("config.json"), "{}").unwrap();
+    run(&steps[1]);
+    assert_eq!(read("config.json"), started_by_0_2);
 }
 
 #[test]
