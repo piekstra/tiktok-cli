@@ -39,6 +39,8 @@ pub const KEYCHAIN_SERVICE_ENV: &str = "TIKTOK_KEYCHAIN_SERVICE";
 
 /// The vault entry holding the OAuth client's secret.
 pub const CLIENT_SECRET: &str = "client-secret";
+/// The extension cli-common's vault gives an entry's file.
+const ENTRY_EXTENSION: &str = "pkv";
 
 /// The vault entry holding the sign-in.
 pub const SESSION: &str = "session";
@@ -223,9 +225,10 @@ impl Store {
             + usize::from(self.vault.contains(&e.social)?))
     }
 
-    /// How many entries the vault holds, counted by their files (each named
-    /// by a SHA-256): the key is not read, so one that no profile names, or
-    /// that no longer decrypts, counts too.
+    /// How many entries the vault holds, by cli-common's own rule (the files
+    /// with its entry extension): the key is not read, so one that no
+    /// profile names, or that no longer decrypts, counts too. The vault has
+    /// no such count yet; a test holds this one to what it writes.
     pub fn entry_count(&self) -> Result<usize, CliError> {
         let dir = self.vault.dir();
         let failed = |e: std::io::Error| CliError::Other(format!("listing {}: {e}", dir.display()));
@@ -237,13 +240,7 @@ impl Store {
         let mut count = 0;
         for file in files {
             let path = file.map_err(failed)?.path();
-            let hashed = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
-            if hashed && path.extension().is_none_or(|x| x != "tmp") {
-                count += 1;
-            }
+            count += usize::from(path.extension().is_some_and(|x| x == ENTRY_EXTENSION));
         }
         Ok(count)
     }
@@ -358,6 +355,33 @@ mod tests {
         let d = std::env::temp_dir().join(format!("tiktok-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn the_entry_count_is_what_the_vault_itself_holds() {
+        let dir = tmp("count");
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), &dir));
+        assert_eq!(store.entry_count().unwrap(), 0);
+        let names = [CLIENT_SECRET, SESSION, "work/session", "gone/session"];
+        for (i, name) in names.iter().enumerate() {
+            store.vault().put(name, &Secret::new("{}")).unwrap();
+            assert_eq!(store.entry_count().unwrap(), i + 1);
+        }
+        // Written again, it is the same entry; the vault's lock, its key id
+        // and an unfinished write are none.
+        store.vault().put(SESSION, &Secret::new("[]")).unwrap();
+        std::fs::write(dir.join("unfinished.tmp"), "x").unwrap();
+        assert!(std::fs::read_dir(&dir).unwrap().count() > names.len());
+        assert_eq!(store.entry_count().unwrap(), names.len());
+        assert_eq!(store.vault().names().unwrap().len(), names.len());
+        // It reaches 0 exactly when the vault calls itself empty.
+        for (i, name) in names.iter().enumerate() {
+            assert!(!store.vault().clear_if_empty().unwrap());
+            store.vault().delete(name).unwrap();
+            assert_eq!(store.entry_count().unwrap(), names.len() - i - 1);
+        }
+        assert!(store.vault().clear_if_empty().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

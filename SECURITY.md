@@ -10,7 +10,7 @@
 | The app's client secret (shared) | the vault entry `client-secret` |
 | A profile's posting sign-in (access and refresh token) | the vault entry `<profile>/session` |
 | A profile's comments sign-in | the vault entry `<profile>/social-session` |
-| The config as 0.1 wrote it, copied once before 0.2 first writes it | `~/.config/tiktok/config.json.pre-profiles` (owner-only) |
+| The config as 0.1 last wrote it, copied before 0.2 first changes it | `~/.config/tiktok/config.json.pre-profiles` (owner-only) |
 | The sign-in from before profiles, once adopted (`profiles adopt <NAME>`) | where 0.1 kept it: the entries `session` and `social-session`, the top-level account keys, `history.json` |
 | The vault's key | the Keychain, service `piekstra.tiktok`, account `vault-key` |
 
@@ -46,7 +46,8 @@ profile has adopted yet, or one no profile names), the client secret and the vau
 `tiktok profiles remove <NAME>` removes a profile's sign-ins, settings and
 history. For the profile that adopted the 0.1 sign-in, both also take the
 account's details out of `config.json.pre-profiles`, which keeps the app's
-settings.
+settings. Without an adoption that copy keeps the details until you delete
+it.
 
 Every command that reads a sign-in needs `--profile <NAME>` and checks it
 before the vault or the network is touched: there is no default profile and

@@ -31,7 +31,8 @@
 ### Added
 
 - The first time 0.2 writes a config 0.1 wrote, it keeps a copy as
-  `~/.config/tiktok/config.json.pre-profiles`, once. See "Rolling back".
+  `~/.config/tiktok/config.json.pre-profiles`. See "Rolling back". After a
+  rollback, the next upgrade replaces it with what 0.1 left then.
   0.2 marks every config it writes with `config_version`; a config with none
   is 0.1's. `auth logout --forget` and `profiles remove` of the adopted
   profile take the account's details out of the copy.

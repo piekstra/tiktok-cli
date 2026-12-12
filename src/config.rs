@@ -204,7 +204,7 @@ pub const PRE_PROFILES_SUFFIX: &str = ".pre-profiles";
 /// work; that comes first, and `f` re-checks what it relied on.
 ///
 /// A config 0.1 wrote (one with no `config_version`) is first copied to
-/// `config.json.pre-profiles`, once, under the same lock. 0.2 moves the
+/// `config.json.pre-profiles`, under the same lock. 0.2 moves the
 /// account settings under a profile and 0.1 would drop that key, so the copy
 /// is what a rollback restores (CHANGELOG, "Rolling back").
 pub fn update<R>(
@@ -248,38 +248,35 @@ pub fn pre_profiles_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Copy the config at `path` before 0.2 first changes it, when 0.1 wrote it
+/// last. It replaces the copy of an earlier upgrade: 0.1 ran again since, and
+/// what it left now is what a rollback wants. A file 0.2 wrote is never
+/// copied, so a write that fails after the copy can run again.
 fn backup_pre_profiles(path: &Path) -> Result<(), CliError> {
-    let backup = pre_profiles_path(path);
-    if backup.exists() {
-        return Ok(());
-    }
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(CliError::Other(format!("reading {}: {e}", path.display()))),
     };
-    // 0.2 wrote this file: there is no 0.1 state in it to keep.
     let written_by_0_2 = serde_json::from_str::<Value>(&text)
         .ok()
         .is_some_and(|v| v.get("config_version").is_some());
     if written_by_0_2 {
         return Ok(());
     }
-    match private_file::write(&backup, text.as_bytes(), Replace::Never) {
-        Ok(()) => Ok(()),
-        // Another run took it first: the same file.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(CliError::Other(format!(
+    let backup = pre_profiles_path(path);
+    private_file::write(&backup, text.as_bytes(), Replace::Always).map_err(|e| {
+        CliError::Other(format!(
             "keeping a copy of the config at {}: {e}",
             backup.display()
-        ))),
-    }
+        ))
+    })
 }
 
 /// Take the account's settings out of `config.json.pre-profiles`, when the
-/// profile that adopted the 0.1 sign-in is forgotten or removed: they are
-/// that account's. The app's settings stay for a rollback. Nothing to do
-/// without a copy, so it can run again.
+/// profile that adopted the 0.1 sign-in is forgotten or removed. The app's
+/// settings stay for a rollback. Nothing to do without a copy, so it can run
+/// again.
 pub fn scrub_pre_profiles(config: &Path) -> Result<(), CliError> {
     let copy = pre_profiles_path(config);
     let failed = |e: std::io::Error| {
@@ -348,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_save_keeps_a_copy_of_a_0_1_config_once() {
+    fn the_first_save_keeps_a_copy_of_a_0_1_config() {
         let dir = std::env::temp_dir().join(format!("tiktok-config-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -390,6 +387,50 @@ mod tests {
         std::fs::remove_file(&backup).unwrap();
         update(&store, |cfg| cfg.set("port", "53701")).unwrap();
         assert!(!backup.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_second_upgrade_copies_what_0_1_left_since_the_rollback() {
+        let dir = std::env::temp_dir().join(format!("tiktok-config-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let store = ConfigStore::new("tiktok")
+            .with_override(Some(path.clone()))
+            .with_lock_dir(&dir);
+        let copy = pre_profiles_path(&path);
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+        let upgrade = || {
+            update_profiles(&store, &mut |p| {
+                p.adopt_legacy(ProfileName::parse("home").unwrap(), "session")
+                    .map(|_| ())
+            })
+            .unwrap()
+        };
+        let first = r#"{"client_key":"awexamplekey0001","username":"example.creator"}"#;
+        std::fs::write(&path, first).unwrap();
+        upgrade();
+        assert_eq!(read(&copy), first);
+
+        // Rolled back by restoring the copy, then changed by 0.1.
+        std::fs::copy(&copy, &path).unwrap();
+        let second = r#"{"client_key":"awexamplekey0002","username":"example.second"}"#;
+        std::fs::write(&path, second).unwrap();
+        // A write that failed after its copy leaves 0.1's file: run again,
+        // it copies the same one.
+        backup_pre_profiles(&path).unwrap();
+        upgrade();
+        assert_eq!(read(&copy), second);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // 0.2's own file never replaces it.
+        update(&store, |cfg| cfg.set("port", "53700")).unwrap();
+        assert_eq!(read(&copy), second);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

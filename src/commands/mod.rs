@@ -63,12 +63,12 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
                 &ctx.common,
             )?;
             if let (true, ProfilesCommand::Add { name }) = (unadopted, cmd) {
-                eprintln!(
+                ctx.note(format!(
                     "note: a sign-in or post history from before profiles is here, and no \
                      profile has it. If `{name}` is that account, run `{BIN} profiles remove \
                      {name}`, then `{BIN} profiles adopt {name}`; else `{BIN} profiles adopt \
                      <NAME>` names it"
-                );
+                ));
             }
             Ok(())
         }

@@ -88,15 +88,17 @@ no TikTok data is sent there.</p>
     <code>--forget</code> also deletes the profile's settings, and once no
     other sign-in is left in the store, the client secret and the store's key.
     <code>tiktok profiles remove &lt;NAME&gt;</code> deletes a profile with
-    its sign-ins, settings and posting history. Both also take the account's
-    details out of the copy of the settings file kept when upgrading to
-    profiles, when they came from that account.</li>
+    its sign-ins, settings and posting history. For the profile that adopted
+    the sign-in from before the upgrade (<code>tiktok profiles adopt</code>),
+    both also take the account's details out of the copy of the settings
+    file kept when upgrading. Otherwise that copy keeps them until you delete
+    it.</li>
   <li>You can also remove tiktok-cli's access at any time in the TikTok
     app's security settings, among the apps you have given access to. Then
     run <code>tiktok --profile &lt;NAME&gt; auth logout</code> to delete the
     stored sign-ins.</li>
   <li>Everything tiktok-cli keeps is in the folder
-    <code>~/.config/tiktok</code> (the settings file, a copy of it taken once
+    <code>~/.config/tiktok</code> (the settings file, a copy of it taken
     when upgrading to profiles, the posting history and the encrypted
     store) and in one keychain item,
     <code>piekstra.tiktok</code>, holding the store's key. Deleting both

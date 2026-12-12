@@ -769,10 +769,15 @@ fn clear_vault(ctx: &Ctx, lock: &RefreshLock, store: &Store) -> Result<VaultClea
             known += held;
             out.unadopted_kept = held > 0;
         }
-        let sign_ins = store.entry_count()? - usize::from(store.has_client_secret()?);
-        out.unclaimed = sign_ins.saturating_sub(known);
-        if sign_ins == 0 {
-            out.entries = usize::from(store.delete_client_secret()?);
+        let secret = usize::from(store.has_client_secret()?);
+        let count = store.entry_count()?;
+        out.unclaimed = count.saturating_sub(known + secret);
+        if known == 0 && out.unclaimed == 0 {
+            // A count below what is known to be there cannot say the secret
+            // is the last entry: it stays, and so does the key.
+            if count == secret {
+                out.entries = usize::from(store.delete_client_secret()?);
+            }
             if !store.vault().clear_if_empty()? {
                 out.unclaimed = store.entry_count()?.max(1);
             }
@@ -1024,7 +1029,12 @@ mod tests {
         std::thread::scope(|scope| {
             let f = &f;
             scope.spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
                 while f.stored().as_deref() != Some("new") {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the new sign-in was never seen in the vault"
+                    );
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 f.lock

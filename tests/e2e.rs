@@ -851,6 +851,13 @@ fn profiles_add_names_adopt_while_0_1_left_something() {
     assert!(!add("three").contains("adopt"));
     std::fs::write(dir.join("history.json"), "[]").unwrap();
     assert!(add("four").contains("tiktok profiles adopt four"));
+    // --quiet hides it.
+    let out = env
+        .bare()
+        .args(["profiles", "add", "quiet", "--json", "--quiet"])
+        .assert()
+        .success();
+    assert_eq!(String::from_utf8_lossy(&out.get_output().stderr), "");
     env.bare()
         .args(["profiles", "adopt", "home"])
         .assert()
