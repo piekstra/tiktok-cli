@@ -9,7 +9,8 @@
 //! `session` and `social-session` entries, the top-level account settings
 //! and `history.json`.
 
-use pk_cli_config::profile::command::ProfileHost;
+use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_config::profile::command::{Change, ProfileHost};
 use pk_cli_config::profile::{ProfileName, Profiles};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::CliError;
@@ -25,20 +26,25 @@ use crate::BIN;
 /// each checks what can refuse before it changes anything, each step treats
 /// "already moved" or "already gone" as done, and cli-common writes the
 /// config only after they return, so the same command run again finishes
-/// the job.
+/// the job. They run outside the config's lock, since the vault can prompt;
+/// cli-common then re-checks the profile under it.
 pub struct Host<'a> {
     config: &'a ConfigStore,
     store: &'a Store,
+    /// The renewal lock, held while a profile's sign-ins move or go, so a
+    /// renewal in another run never stores one under the old name behind it.
+    lock: &'a RefreshLock,
     /// A test's injected failure after the vault step of a rename.
     #[cfg(test)]
     fail_after_vault: bool,
 }
 
 impl<'a> Host<'a> {
-    pub fn new(config: &'a ConfigStore, store: &'a Store) -> Self {
+    pub fn new(config: &'a ConfigStore, store: &'a Store, lock: &'a RefreshLock) -> Self {
         Host {
             config,
             store,
+            lock,
             #[cfg(test)]
             fail_after_vault: false,
         }
@@ -86,9 +92,14 @@ impl ProfileHost for Host<'_> {
     }
 
     fn save(&self, profiles: &Profiles) -> Result<(), CliError> {
-        let mut cfg = self.load_config()?;
-        cfg.profiles = profiles.clone();
-        crate::config::save(self.config, &cfg)
+        self.update(&mut |now| {
+            *now = profiles.clone();
+            Ok(())
+        })
+    }
+
+    fn update(&self, change: Change<'_>) -> Result<(), CliError> {
+        crate::config::update_profiles(self.config, change)
     }
 
     fn rename_data(&self, from: &ProfileName, to: &ProfileName) -> Result<(), CliError> {
@@ -116,10 +127,11 @@ impl ProfileHost for Host<'_> {
         // left under `from` there is nothing to move. Only a profile with a
         // sign-in reads the vault's key.
         if self.holds(&entries)? {
-            let moved = self
-                .store
-                .vault()
-                .rename_profile(from.as_str(), to.as_str())?;
+            let moved = self.lock.hold(|| {
+                self.store
+                    .vault()
+                    .rename_profile(from.as_str(), to.as_str())
+            })?;
             note_unreadable(moved.unreadable);
         }
         #[cfg(test)]
@@ -145,20 +157,22 @@ impl ProfileHost for Host<'_> {
         if legacy.is_some() {
             // The sign-in from before profiles: its bare entries (deleting
             // reads no key), its history, and the top-level settings.
-            vault.delete(&entries.session)?;
-            vault.delete(&entries.social)?;
+            self.lock.forget(|| {
+                vault.delete(&entries.session)?;
+                vault.delete(&entries.social)
+            })?;
             self.history(name, true)?.remove()?;
-            // Re-read: the deletes may have waited, and another run may have
-            // written the config meanwhile.
-            let mut cfg = self.load_config()?;
-            if cfg.legacy != Account::default() {
-                cfg.legacy = Account::default();
-                crate::config::save(self.config, &cfg)?;
-            }
-            return Ok(());
+            return crate::config::update(self.config, |cfg| {
+                // Only while this profile still owns them: the deletes may
+                // have waited, and another run changed the config meanwhile.
+                if cfg.profiles.legacy_credential(name).is_some() {
+                    cfg.legacy = Account::default();
+                }
+                Ok(())
+            });
         }
         if self.holds(&entries)? {
-            let removed = vault.remove_profile(name.as_str())?;
+            let removed = self.lock.forget(|| vault.remove_profile(name.as_str()))?;
             note_unreadable(removed.unreadable);
         }
         self.history(name, false)?.remove()?;
@@ -192,6 +206,14 @@ mod tests {
         dir: std::path::PathBuf,
         config: ConfigStore,
         store: Store,
+        lock: RefreshLock,
+    }
+
+    /// A config in `dir`, its lock there too and never in the real home.
+    fn config_in(dir: &std::path::Path) -> ConfigStore {
+        ConfigStore::new(BIN)
+            .with_override(Some(dir.join("config.json")))
+            .with_lock_dir(dir)
     }
 
     fn fixture(name: &str) -> Fixture {
@@ -199,14 +221,20 @@ mod tests {
             std::env::temp_dir().join(format!("tiktok-profiles-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let config = ConfigStore::new(BIN).with_override(Some(dir.join("config.json")));
+        let config = config_in(&dir);
         let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")));
-        Fixture { dir, config, store }
+        let lock = RefreshLock::at(dir.join("token-refresh.lock"));
+        Fixture {
+            dir,
+            config,
+            store,
+            lock,
+        }
     }
 
     impl Fixture {
         fn host(&self) -> Host<'_> {
-            Host::new(&self.config, &self.store)
+            Host::new(&self.config, &self.store, &self.lock)
         }
         fn run(&self, cmd: ProfilesCommand) -> Result<(), CliError> {
             let common = CommonArgs {
@@ -335,6 +363,39 @@ mod tests {
         assert!(f.has("home/session"));
     }
 
+    /// `profiles add` in several runs and a setting written at the same
+    /// moment all land, and the 0.1 config is copied whole.
+    #[test]
+    fn concurrent_config_writes_all_land() {
+        const ADDERS: usize = 6;
+        let f = fixture("concurrent");
+        let old = r#"{"client_key":"awexamplekey0001","username":"example.creator"}"#;
+        std::fs::write(f.dir.join("config.json"), old).unwrap();
+        let barrier = std::sync::Barrier::new(ADDERS + 1);
+        std::thread::scope(|scope| {
+            let (f, barrier) = (&f, &barrier);
+            for i in 0..ADDERS {
+                scope.spawn(move || {
+                    barrier.wait();
+                    f.run(ProfilesCommand::Add {
+                        name: format!("p{i}"),
+                    })
+                    .unwrap();
+                });
+            }
+            scope.spawn(move || {
+                barrier.wait();
+                crate::config::update(&config_in(&f.dir), |cfg| cfg.set("port", "53700")).unwrap();
+            });
+        });
+        assert_eq!(f.names().len(), ADDERS);
+        let cfg: Config = f.config.load().unwrap();
+        assert_eq!(cfg.port, Some(53700));
+        assert_eq!(cfg.legacy.username.as_deref(), Some("example.creator"));
+        let backup = f.dir.join("config.json.pre-profiles");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), old);
+    }
+
     #[test]
     fn a_remove_run_again_after_its_entries_went_finishes() {
         let f = fixture("remove-resume");
@@ -411,7 +472,7 @@ mod tests {
             .put(SESSION, &Secret::new("{\"synthetic\":true}"))
             .unwrap();
         let reads = keys.reads();
-        let host = Host::new(&f.config, &store);
+        let host = Host::new(&f.config, &store, &f.lock);
         assert_eq!(host.legacy_credential().unwrap().as_deref(), Some(SESSION));
         assert_eq!(keys.reads(), reads, "looking for it read the keychain");
 

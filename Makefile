@@ -51,6 +51,7 @@ dev:
 # with its key in a file there, and TIKTOK_TEST_ROOT points every TikTok host
 # at a closed local port.
 HERMETIC := TIKTOK_KEYCHAIN_SERVICE=piekstra.tiktok.hermetic-tests \
+	HOME=$(CURDIR)/target/smoke-config/home \
 	XDG_CONFIG_HOME=$(CURDIR)/target/smoke-config TIKTOK_TEST_ROOT=http://127.0.0.1:9
 smoke: build
 	@./target/debug/$(BIN) --version >/dev/null

@@ -79,4 +79,14 @@ nothing to restore.
 
 ### Other
 
-- cli-common v0.49.0, up from v0.46.0.
+- cli-common v0.50.0, up from v0.46.0.
+- Every config write is a locked read-modify-write (cli-common's
+  `ConfigStore::update`), so two runs writing at once both land. The lock is
+  the empty file `~/.config/tiktok/config.json.lock`. A run that cannot get
+  it within 10 seconds exits 5 with the config unchanged. 0.1 takes no lock:
+  the protection starts once every copy of tiktok in use is 0.2.
+- `auth login`, `auth logout`, `profiles rename` and `profiles remove` exit
+  1, naming what to run, when another run renamed, removed or changed the
+  profile while they worked.
+- `profiles rename` and `profiles remove` hold the token renewal's lock
+  while the sign-ins move or go.

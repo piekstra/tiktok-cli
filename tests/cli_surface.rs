@@ -28,6 +28,8 @@ fn tmp() -> std::path::PathBuf {
 fn tt() -> Command {
     let mut cmd = support_bin::command();
     cmd.env("TIKTOK_KEYCHAIN_SERVICE", "piekstra.tiktok.hermetic-tests")
+        // The config's lock is under HOME whatever XDG_CONFIG_HOME says.
+        .env("HOME", tmp())
         .env("XDG_CONFIG_HOME", tmp())
         .env("TIKTOK_TEST_ROOT", "http://127.0.0.1:9")
         .env_remove("TIKTOK_CONFIG")

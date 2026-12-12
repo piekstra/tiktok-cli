@@ -12,7 +12,7 @@ use pk_cli_core::{block_on, output, CliError, Reason};
 use pk_cli_secrets::Secret;
 use serde_json::{json, Value};
 
-use super::Ctx;
+use super::{same_profile, Ctx};
 use crate::cli::{AuthCmd, LoginArgs, LogoutArgs, SetClientArgs, StatusArgs};
 use crate::config::check_client_key;
 use crate::oauth::{self, Pkce};
@@ -46,6 +46,7 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
         return login_comments(ctx, a);
     }
     let cfg = ctx.config()?;
+    let (profile, entries) = (ctx.profile()?, ctx.entries()?);
     let scopes = match &a.scopes {
         Some(s) => tiktok::parse_scopes(s)?,
         None => cfg.scopes()?,
@@ -100,20 +101,26 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
     // Read the account with the new token before storing it, so a sign-in
     // that cannot read even the basics is not kept.
     let user = user_info(&transport, &hosts.api, &tokens.access_token, &granted)?;
-    lock.store_signin(|| store.set_session(&tokens))?;
+    lock.store_signin(|| {
+        // The sign-in waited on a person: store it only for a profile that
+        // is still there.
+        same_profile(&ctx.config()?, &profile, &entries)?;
+        store.set_session(&tokens)
+    })?;
 
-    let (profile, mut acct) = ctx.account()?;
-    acct.open_id = str_field(&user, "open_id").or_else(|| {
-        tokens
-            .extra
-            .get("open_id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
-    acct.username = str_field(&user, "username");
-    acct.display_name = str_field(&user, "display_name");
-    acct.granted_scopes = Some(granted.clone());
-    ctx.save_account(&profile, &acct)?;
+    let acct = ctx.update_account(&profile, &entries, |acct| {
+        acct.open_id = str_field(&user, "open_id").or_else(|| {
+            tokens
+                .extra
+                .get("open_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        acct.username = str_field(&user, "username");
+        acct.display_name = str_field(&user, "display_name");
+        acct.granted_scopes = Some(granted.clone());
+        Ok(())
+    })?;
 
     let asked: Vec<&str> = scopes.split(',').collect();
     let not_granted: Vec<&str> = asked
@@ -162,6 +169,7 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
 fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
     let port = ctx.config()?.port();
     let (profile, acct) = ctx.account()?;
+    let entries = ctx.entries()?;
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let lock = ctx.lock()?;
     lock.before_signin()?;
@@ -182,11 +190,11 @@ fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
             let client = block_on(oauth_client.register(&endpoints.register, &metadata, None))?;
             let id = client.client_id.clone();
             // Kept at once: a sign-in that stops here reuses it next time.
-            // Re-read after the request, and write only this change.
-            let (_, mut fresh) = ctx.account()?;
-            fresh.social_client_id = Some(id.clone());
-            fresh.social_redirect_uri = Some(redirect.clone());
-            ctx.save_account(&profile, &fresh)?;
+            ctx.update_account(&profile, &entries, |acct| {
+                acct.social_client_id = Some(id.clone());
+                acct.social_redirect_uri = Some(redirect.clone());
+                Ok(())
+            })?;
             id
         }
     };
@@ -241,12 +249,19 @@ fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
             .filter_map(|t| t["name"].as_str().map(str::to_string))
             .collect()
     };
-    lock.store_signin(|| store.set_social_session(&tokens))?;
-    // Re-read after the sign-in, which waited on a person, and write only
-    // this change.
-    let (_, mut acct) = ctx.account()?;
-    acct.social_scopes = tokens.scope.clone();
-    ctx.save_account(&profile, &acct)?;
+    lock.store_signin(|| {
+        same_profile(&ctx.config()?, &profile, &entries)?;
+        store.set_social_session(&tokens)
+    })?;
+    // The client with the scopes: the stored sign-in renews only with the
+    // client it was issued to, and another sign-in may have registered one
+    // while this waited on a person.
+    ctx.update_account(&profile, &entries, |acct| {
+        acct.social_client_id = Some(client_id.clone());
+        acct.social_redirect_uri = Some(redirect.clone());
+        acct.social_scopes = tokens.scope.clone();
+        Ok(())
+    })?;
 
     let needed = [
         social::TOOL_POSTS,
@@ -489,6 +504,7 @@ fn check_comments(ctx: &Ctx) -> Result<Option<String>, CliError> {
 fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
     let cfg = ctx.config()?;
     let (profile, acct) = ctx.account()?;
+    let entries = ctx.entries()?;
     let store = ctx.profile_store()?;
     let lock = ctx.lock()?;
     let mut revoked = Vec::new();
@@ -547,18 +563,23 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
             }
         })?;
     }
-    // Re-read the profile's settings: the revoke and the lock may have
-    // waited, and only this profile's change is written.
-    let (_, mut acct) = ctx.account()?;
-    if a.forget {
-        acct = crate::config::Account::default();
-    } else {
-        if !a.comments {
+    // The settings of a sign-in stored since the deletes (the revoke and the
+    // lock may have waited) are that sign-in's: kept. Looking for one reads
+    // no keychain item.
+    ctx.update_account(&profile, &entries, |acct| {
+        let (posting, comments) = (store.has_session()?, store.has_social_session()?);
+        if a.forget && !posting && !comments {
+            *acct = crate::config::Account::default();
+            return Ok(());
+        }
+        if !a.comments && !posting {
             acct.clear_posting();
         }
-        acct.clear_social();
-    }
-    ctx.save_account(&profile, &acct)?;
+        if !comments {
+            acct.clear_social();
+        }
+        Ok(())
+    })?;
     output::emit(
         ctx.json(),
         "auth-logout",
@@ -629,18 +650,20 @@ fn set_client(ctx: &Ctx, a: &SetClientArgs) -> Result<(), CliError> {
     } else {
         None
     };
-    let mut cfg = ctx.config()?;
-    if let Some(k) = &a.client_key {
-        cfg.client_key = Some(k.clone());
-    }
+    // The keychain first, outside the config's lock: it can prompt.
     if let Some(s) = &secret {
         ctx.store()?.set_client_secret(s)?;
     }
-    ctx.save_config(&cfg)?;
+    let client_key = ctx.update_config(|cfg| {
+        if let Some(k) = &a.client_key {
+            cfg.client_key = Some(k.clone());
+        }
+        Ok(cfg.client_key.clone())
+    })?;
     output::emit(
         ctx.json(),
         "auth-set-client",
-        json!({"client_key": cfg.client_key, "secret_stored": secret.is_some(), "shared": true}),
+        json!({"client_key": client_key, "secret_stored": secret.is_some(), "shared": true}),
         |v| {
             println!(
                 "TikTok app {} set for every profile{}",

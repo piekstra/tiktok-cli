@@ -28,6 +28,9 @@ are renewed under the family's refresh lock
 renew at once. TikTok rotates the posting refresh token on every renewal,
 and the new one is stored before the old one is used again.
 
+Config writes take a lock of their own, `~/.config/tiktok/config.json.lock`,
+an empty owner-only file, so two runs never undo each other's change.
+
 ## Uploads
 
 An upload address is a credential for an hour. tiktok sends the video to it

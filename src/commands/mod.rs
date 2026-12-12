@@ -54,9 +54,10 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Config(cmd) => config::run(&ctx, cmd),
         Command::Profiles(cmd) => {
             let store = ctx.store()?;
+            let lock = ctx.lock()?;
             pk_cli_config::profile::command::run(
                 cmd,
-                &crate::profiles::Host::new(&ctx.store_cfg, &store),
+                &crate::profiles::Host::new(&ctx.store_cfg, &store, &lock),
                 &ctx.common,
             )
         }
@@ -132,11 +133,22 @@ impl Ctx {
         Ok((name, account))
     }
 
-    /// Write the profile's account settings.
-    pub fn save_account(&self, name: &ProfileName, account: &Account) -> Result<(), CliError> {
-        let mut cfg = self.config()?;
-        cfg.set_account(name, account)?;
-        self.save_config(&cfg)
+    /// Change profile `name`'s account settings, and answer them as saved.
+    /// `entries` is where the work before this kept the profile's sign-ins:
+    /// a profile renamed, removed or added again since is refused.
+    pub fn update_account(
+        &self,
+        name: &ProfileName,
+        entries: &Entries,
+        f: impl FnOnce(&mut Account) -> Result<(), CliError>,
+    ) -> Result<Account, CliError> {
+        self.update_config(|cfg| {
+            same_profile(cfg, name, entries)?;
+            let mut account = cfg.account(name)?;
+            f(&mut account)?;
+            cfg.set_account(name, &account)?;
+            Ok(account)
+        })
     }
 
     /// Where the profile's sign-ins are kept.
@@ -159,8 +171,12 @@ impl Ctx {
         self.store_cfg.load()
     }
 
-    pub fn save_config(&self, cfg: &Config) -> Result<(), CliError> {
-        crate::config::save(&self.store_cfg, cfg)
+    /// Change the config under its lock ([`crate::config::update`]).
+    pub fn update_config<R>(
+        &self,
+        f: impl FnOnce(&mut Config) -> Result<R, CliError>,
+    ) -> Result<R, CliError> {
+        crate::config::update(&self.store_cfg, f)
     }
 
     /// The profile's post history beside the config.
@@ -311,6 +327,20 @@ impl Ctx {
     }
 }
 
+/// Refuse when profile `name` is no longer the one whose sign-ins are at
+/// `entries`: another run renamed or removed it while this one waited.
+pub fn same_profile(cfg: &Config, name: &ProfileName, entries: &Entries) -> Result<(), CliError> {
+    if cfg.profiles.contains(name) && Entries::of(&cfg.profiles, name) == *entries {
+        return Ok(());
+    }
+    Err(CliError::Other(format!(
+        "profile `{name}` was renamed or removed while this command ran; its settings are unchanged"
+    ))
+    .with_remedy(format!(
+        "`{BIN} profiles list`, then run this again with the profile's name now"
+    )))
+}
+
 /// The hosts a run talks to.
 pub struct Hosts {
     pub authorize_url: String,
@@ -350,6 +380,43 @@ pub fn one_line(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_account_change_refuses_a_profile_renamed_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("tiktok-ctx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ctx = Ctx::new(CommonArgs::default(), None, ProfileArg::default());
+        ctx.store_cfg = ConfigStore::new(BIN)
+            .with_override(Some(dir.join("config.json")))
+            .with_lock_dir(&dir);
+        let name = |s: &str| ProfileName::parse(s).unwrap();
+        let (work, home) = (name("work"), name("home"));
+        let entries = ctx
+            .update_config(|cfg| {
+                cfg.profiles.add(work.clone());
+                Ok(Entries::of(&cfg.profiles, &work))
+            })
+            .unwrap();
+        let sign_in = |a: &mut Account| {
+            a.username = Some("example.creator".into());
+            Ok(())
+        };
+        ctx.update_account(&work, &entries, sign_in).unwrap();
+
+        ctx.update_config(|cfg| cfg.profiles.rename(&work, &home))
+            .unwrap();
+        let before = ctx.config().unwrap();
+        let err = ctx
+            .update_account(&work, &entries, |a| {
+                a.clear_posting();
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert_eq!(ctx.config().unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn one_line_flattens_and_cuts() {

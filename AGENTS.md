@@ -34,6 +34,10 @@ creator-portal does, and fails on a `null` anywhere but a count.
 
 ## Rules from the owner
 
+- A config write goes through `Ctx::update_config` or `update_account`
+  (`config::update`, the locked read-modify-write), never load then save.
+  Network and keychain work comes first; the closure re-checks what that
+  work relied on.
 - Every command that touches an account or its credentials requires
   `--profile <NAME>` (cli-common DESIGN.md §2.5): no default profile, no
   `TIKTOK_PROFILE`, no config value that picks one, a lone profile never
@@ -65,7 +69,8 @@ creator-portal does, and fails on a `null` anywhere but a count.
 (honored only with it) points every host at the mock in `tests/support`,
 which serves Login Kit, the Content Posting and Display APIs, and the MCP
 server. `tests/e2e.rs` signs in through the real loopback listener by
-answering the redirect itself. Each test gets its own config directory,
+answering the redirect itself. Each test gets its own `HOME` (the
+config's lock is under it) and config directory,
 named with an atomic counter. Fixtures are invented
 (`tests/fixtures/README.md`); `tests/no_personal_data.rs` enforces it.
 

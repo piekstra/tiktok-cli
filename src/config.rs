@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use pk_cli_config::profile::command::{update_in, Change};
 use pk_cli_config::profile::{ProfileName, Profiles};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::private_file::{self, Replace};
@@ -28,7 +29,7 @@ pub const DEFAULT_PORT: u16 = 53690;
 /// The settings. `client_key`, `port` and `scopes` belong to the TikTok app,
 /// which every profile shares. What belongs to one account is kept per
 /// profile, under `profiles.<name>` ([`Account`]).
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// The app's client key, from its Credentials section at
     /// developers.tiktok.com.
@@ -180,13 +181,45 @@ impl Config {
 /// writes it: `config.json.pre-profiles`, what a rollback to 0.1 restores.
 pub const PRE_PROFILES_SUFFIX: &str = ".pre-profiles";
 
-/// Save `cfg`, first copying a config 0.1 wrote (one with no `profiles`)
-/// to `config.json.pre-profiles`, once. 0.2 moves the account settings under
-/// a profile and 0.1 would drop that key, so the copy is what a rollback
-/// restores (CHANGELOG, "Rolling back").
-pub fn save(store: &ConfigStore, cfg: &Config) -> Result<(), CliError> {
-    backup_pre_profiles(&store.path()?)?;
-    store.save(cfg)
+/// Change the config: `ConfigStore::update`, its locked read-modify-write,
+/// so a change another run makes at the same moment also lands. Every write
+/// goes through this or [`update_profiles`]. `f` does no network or keychain
+/// work; that comes first, and `f` re-checks what it relied on.
+///
+/// A config 0.1 wrote (one with no `profiles`) is first copied to
+/// `config.json.pre-profiles`, once, under the same lock. 0.2 moves the
+/// account settings under a profile and 0.1 would drop that key, so the copy
+/// is what a rollback restores (CHANGELOG, "Rolling back").
+pub fn update<R>(
+    store: &ConfigStore,
+    f: impl FnOnce(&mut Config) -> Result<R, CliError>,
+) -> Result<R, CliError> {
+    let path = store.path()?;
+    store.update(|cfg: &mut Config| {
+        let before = cfg.clone();
+        let result = f(cfg)?;
+        if *cfg != before {
+            backup_pre_profiles(&path)?;
+        }
+        Ok(result)
+    })
+}
+
+/// [`update`] for the `profiles` command, through cli-common's `update_in`.
+pub fn update_profiles(store: &ConfigStore, change: Change<'_>) -> Result<(), CliError> {
+    let path = store.path()?;
+    update_in(
+        store,
+        |cfg: &mut Config| &mut cfg.profiles,
+        &mut |profiles| {
+            let before = profiles.clone();
+            change(profiles)?;
+            if *profiles != before {
+                backup_pre_profiles(&path)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Where the pre-profiles copy of the config at `path` goes.
@@ -250,21 +283,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
-        let store = ConfigStore::new("tiktok").with_override(Some(path.clone()));
+        let store = ConfigStore::new("tiktok")
+            .with_override(Some(path.clone()))
+            .with_lock_dir(&dir);
         let old = r#"{"client_key":"awexamplekey0001","username":"example.creator"}"#;
         std::fs::write(&path, old).unwrap();
-        let mut cfg: Config = store.load().unwrap();
         let home = ProfileName::parse("home").unwrap();
-        cfg.profiles.adopt_legacy(home.clone(), "session").unwrap();
-        let account = cfg.account(&home).unwrap();
-        cfg.set_account(&home, &account).unwrap();
-        save(&store, &cfg).unwrap();
         let backup = pre_profiles_path(&path);
+        // A refused change, or one that changes nothing, copies nothing.
+        update(&store, |cfg| cfg.set("port", "80")).unwrap_err();
+        update(&store, |_| Ok(())).unwrap();
+        assert!(!backup.exists());
+        // `profiles adopt` is the first write; then the account moves.
+        update_profiles(&store, &mut |p| {
+            p.adopt_legacy(home.clone(), "session").map(|_| ())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), old);
+        update(&store, |cfg| {
+            let account = cfg.account(&home)?;
+            cfg.set_account(&home, &account)
+        })
+        .unwrap();
         assert!(backup.ends_with("config.json.pre-profiles"));
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), old);
         // Later saves leave the copy as it was.
-        cfg.port = Some(53700);
-        save(&store, &cfg).unwrap();
+        update(&store, |cfg| cfg.set("port", "53700")).unwrap();
         assert_eq!(std::fs::read_to_string(&backup).unwrap(), old);
         let saved: Config = store.load().unwrap();
         assert_eq!(saved.legacy, Account::default());
@@ -274,7 +318,7 @@ mod tests {
         );
         // A config 0.2 wrote first gets no copy.
         std::fs::remove_file(&backup).unwrap();
-        save(&store, &cfg).unwrap();
+        update(&store, |cfg| cfg.set("port", "53701")).unwrap();
         assert!(!backup.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

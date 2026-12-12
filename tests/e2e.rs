@@ -109,6 +109,8 @@ impl Env {
     fn vars(&self) -> Vec<(&'static str, String)> {
         vec![
             ("TIKTOK_KEYCHAIN_SERVICE", SERVICE.into()),
+            // The config's lock is under HOME whatever XDG_CONFIG_HOME says.
+            ("HOME", self.config.join("home").display().to_string()),
             ("XDG_CONFIG_HOME", self.config.display().to_string()),
             ("TIKTOK_TEST_ROOT", self.mock.root.clone()),
         ]
