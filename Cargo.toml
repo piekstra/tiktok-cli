@@ -1,6 +1,6 @@
 [package]
 name = "tiktok-cli"
-description = "Unofficial CLI for one TikTok account through TikTok's official APIs: sign in, post videos, list posts with their counts, read and answer comments, as piekstra-family JSON."
+description = "Unofficial CLI for TikTok accounts (one profile each) through TikTok's official APIs: sign in, post videos, list posts with their counts, read and answer comments, as piekstra-family JSON."
 version = "0.2.0"
 edition = "2021"
 # pk-cli-auth's refresh lock and vault lock use File::try_lock (1.89).

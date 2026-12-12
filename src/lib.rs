@@ -1,5 +1,5 @@
-//! tiktok: one TikTok account from the command line, through TikTok's
-//! official APIs. `main` parses the command tree and dispatches; the modules
+//! tiktok: TikTok accounts from the command line, one profile each, through
+//! TikTok's official APIs. `main` parses the command tree and dispatches; the modules
 //! hold the rest so the tests can reach them.
 
 pub mod cli;

@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use clap::CommandFactory;
 use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_config::profile::command::ProfilesCommand;
 use pk_cli_config::profile::{ProfileArg, ProfileName};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, CommonArgs, Reason};
@@ -23,7 +24,7 @@ use serde_json::Value;
 use crate::cli::{AccountsCmd, AuthCmd, Cli, Command};
 use crate::client::{login_remedy, Session};
 use crate::config::{Account, Config};
-use crate::history::History;
+use crate::history::{History, Record};
 use crate::oauth::App;
 use crate::store::{self, Entries, Store};
 use crate::{tiktok, BIN, REPO};
@@ -53,13 +54,23 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Api(a) => api::run(&ctx, a),
         Command::Config(cmd) => config::run(&ctx, cmd),
         Command::Profiles(cmd) => {
+            let unadopted = matches!(cmd, ProfilesCommand::Add { .. }) && ctx.unadopted()?;
             let store = ctx.store()?;
             let lock = ctx.lock()?;
             pk_cli_config::profile::command::run(
                 cmd,
                 &crate::profiles::Host::new(&ctx.store_cfg, &store, &lock),
                 &ctx.common,
-            )
+            )?;
+            if let (true, ProfilesCommand::Add { name }) = (unadopted, cmd) {
+                eprintln!(
+                    "note: a sign-in or post history from before profiles is here, and no \
+                     profile has it. If `{name}` is that account, run `{BIN} profiles remove \
+                     {name}`, then `{BIN} profiles adopt {name}`; else `{BIN} profiles adopt \
+                     <NAME>` names it"
+                );
+            }
+            Ok(())
         }
         Command::SelfUpdate(args) => Updater {
             repo: REPO.into(),
@@ -188,6 +199,84 @@ impl Ctx {
             name.as_str(),
             adopted,
         ))
+    }
+
+    /// Whether 0.1 left a sign-in or a post history that no profile has
+    /// adopted. Looks for files only: no keychain item is read.
+    pub fn unadopted(&self) -> Result<bool, CliError> {
+        Ok(self.config()?.profiles.legacy_owner().is_none()
+            && (self.store()?.has_legacy_sign_in()?
+                || History::before_profiles(&self.store_cfg.path()?)
+                    .path()
+                    .exists()))
+    }
+
+    /// The unadopted post history `account` must be checked against before
+    /// it posts: its owner may have signed the same account in again instead
+    /// of adopting. `None` once a profile has adopted it, or when 0.1's
+    /// account is known to be another one.
+    pub fn unadopted_history(&self, account: &Account) -> Result<Option<History>, CliError> {
+        let cfg = self.config()?;
+        if cfg.profiles.legacy_owner().is_some() || cfg.legacy.is_another_account(account) {
+            return Ok(None);
+        }
+        Ok(Some(History::before_profiles(&self.store_cfg.path()?)))
+    }
+
+    /// Write a post's first record, before its video is uploaded, in one
+    /// step under the config's lock: only while the profile is still the one
+    /// the post was made for, under the same name and signed in to the same
+    /// account, and (unless `again`) no other run has just sent the same
+    /// video. `profiles rename` and `remove` move or delete the history
+    /// under that lock too, so a record never lands under a name that is gone.
+    pub fn record_post(
+        &self,
+        name: &ProfileName,
+        entries: &Entries,
+        account: &Account,
+        record: &Record,
+        again: bool,
+    ) -> Result<(), CliError> {
+        let path = self.store_cfg.path()?;
+        self.update_config(|cfg| {
+            same_profile(cfg, name, entries)?;
+            if cfg.account(name)?.open_id != account.open_id {
+                return Err(CliError::Other(format!(
+                    "profile `{name}` was signed in to another account while this command ran"
+                )));
+            }
+            let history = History::beside(&path, name.as_str(), entries.adopted());
+            if !again && history.by_hash(&record.sha256)?.is_some() {
+                return Err(CliError::Usage(
+                    "another run sent this video meanwhile; pass --again to send it again".into(),
+                ));
+            }
+            history.put(record)
+        })
+    }
+
+    /// Update the record of a post TikTok already has, wherever a rename
+    /// took it. The post is made and its first record kept, so a record that
+    /// cannot be updated is a warning, never a failure a caller would retry.
+    pub fn update_post(&self, record: &Record) {
+        let updated = self.store_cfg.path().and_then(|path| {
+            self.update_config(|cfg| {
+                for name in cfg.profiles.names() {
+                    let adopted = Entries::of(&cfg.profiles, name).adopted();
+                    let history = History::beside(&path, name.as_str(), adopted);
+                    if history.by_publish_id(&record.publish_id)?.is_some() {
+                        return history.put(record);
+                    }
+                }
+                Err(CliError::NotFound("its profile was removed".into()))
+            })
+        });
+        if let Err(e) = updated {
+            eprintln!(
+                "warning: the post history does not have this post's latest status: {}",
+                e.message()
+            );
+        }
     }
 
     /// The vault, for what every profile shares (the client secret, the
@@ -380,6 +469,64 @@ pub fn one_line(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_post_record_follows_its_profile_and_never_a_name_that_is_gone() {
+        let dir = std::env::temp_dir().join(format!("tiktok-record-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ctx = Ctx::new(CommonArgs::default(), None, ProfileArg::default());
+        ctx.store_cfg = ConfigStore::new(BIN)
+            .with_override(Some(dir.join("config.json")))
+            .with_lock_dir(&dir);
+        let name = |s: &str| ProfileName::parse(s).unwrap();
+        let (work, home) = (name("work"), name("home"));
+        let entries = ctx
+            .update_config(|cfg| {
+                cfg.profiles.add(work.clone());
+                Ok(Entries::of(&cfg.profiles, &work))
+            })
+            .unwrap();
+        let account = Account::default();
+        let mut record = Record {
+            publish_id: "v_inbox_file~v2.1".into(),
+            sha256: "aa".into(),
+            status: "uploading".into(),
+            ..Record::default()
+        };
+        let put = |r: &Record, again| ctx.record_post(&work, &entries, &account, r, again);
+        put(&record, false).unwrap();
+        // Two runs of one video: the second to get here stops.
+        let second = Record {
+            publish_id: "v_inbox_file~v2.2".into(),
+            ..record.clone()
+        };
+        assert_eq!(put(&second, false).unwrap_err().exit_code(), 2);
+        put(&second, true).unwrap();
+        // Signed in to another account meanwhile.
+        let other = Account {
+            open_id: Some("_000002".into()),
+            ..Account::default()
+        };
+        ctx.record_post(&work, &entries, &other, &record, true)
+            .unwrap_err();
+
+        // Renamed after the first record: a later status follows the name.
+        let history = |p: &str| History::beside(&dir.join("config.json"), p, false);
+        ctx.update_config(|cfg| {
+            cfg.profiles.rename(&work, &home)?;
+            history("work").move_to(&history("home"))
+        })
+        .unwrap();
+        record.status = "draft".into();
+        ctx.update_post(&record);
+        let kept = history("home").by_publish_id(&record.publish_id).unwrap();
+        assert_eq!(kept.unwrap().status, "draft");
+        // And no new record is made under the old one.
+        assert_eq!(put(&record, true).unwrap_err().exit_code(), 1);
+        assert!(!history("work").path().exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn an_account_change_refuses_a_profile_renamed_meanwhile() {

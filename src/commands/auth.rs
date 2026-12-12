@@ -7,6 +7,8 @@ use pk_cli_auth::oauth::{
     self as shared, AuthorizationCodeFlow, ClientAuth, ClientMetadata, LoopbackListener,
     OAuthClient, TokenSet,
 };
+use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_config::profile::ProfileName;
 use pk_cli_core::transport::{HttpRequest, Transport};
 use pk_cli_core::{block_on, output, CliError, Reason};
 use pk_cli_secrets::Secret;
@@ -14,9 +16,10 @@ use serde_json::{json, Value};
 
 use super::{same_profile, Ctx};
 use crate::cli::{AuthCmd, LoginArgs, LogoutArgs, SetClientArgs, StatusArgs};
-use crate::config::check_client_key;
+use crate::config::{check_client_key, Account, Config};
 use crate::oauth::{self, Pkce};
 use crate::social::{self, Endpoints, Social};
+use crate::store::{Entries, Store};
 use crate::{client, now, tiktok, BIN};
 
 pub fn run(ctx: &Ctx, cmd: &AuthCmd) -> Result<(), CliError> {
@@ -101,14 +104,16 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
     // Read the account with the new token before storing it, so a sign-in
     // that cannot read even the basics is not kept.
     let user = user_info(&transport, &hosts.api, &tokens.access_token, &granted)?;
-    lock.store_signin(|| {
-        // The sign-in waited on a person: store it only for a profile that
-        // is still there.
-        same_profile(&ctx.config()?, &profile, &entries)?;
-        store.set_session(&tokens)
-    })?;
-
-    let acct = ctx.update_account(&profile, &entries, |acct| {
+    let acct = NewSignIn {
+        ctx,
+        lock: &lock,
+        store: &store,
+        profile: &profile,
+        entries: &entries,
+        kind: Kind::Posting,
+        client_key: Some(&app.client_key),
+    }
+    .keep(&tokens, |acct| {
         acct.open_id = str_field(&user, "open_id").or_else(|| {
             tokens
                 .extra
@@ -119,7 +124,6 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
         acct.username = str_field(&user, "username");
         acct.display_name = str_field(&user, "display_name");
         acct.granted_scopes = Some(granted.clone());
-        Ok(())
     })?;
 
     let asked: Vec<&str> = scopes.split(',').collect();
@@ -162,6 +166,114 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
         },
     );
     Ok(())
+}
+
+/// Which of a profile's two sign-ins.
+#[derive(Clone, Copy)]
+enum Kind {
+    Posting,
+    Comments,
+}
+
+impl Kind {
+    fn get(self, store: &Store) -> Result<Option<TokenSet>, CliError> {
+        match self {
+            Kind::Posting => store.session(),
+            Kind::Comments => store.social_session(),
+        }
+    }
+
+    fn set(self, store: &Store, tokens: &TokenSet) -> Result<(), CliError> {
+        match self {
+            Kind::Posting => store.set_session(tokens),
+            Kind::Comments => store.set_social_session(tokens),
+        }
+    }
+
+    fn delete(self, store: &Store) -> Result<bool, CliError> {
+        match self {
+            Kind::Posting => store.delete_session(),
+            Kind::Comments => store.delete_social_session(),
+        }
+    }
+}
+
+/// A finished sign-in to keep: its tokens in the vault and its account in
+/// the config, both or neither.
+struct NewSignIn<'a> {
+    ctx: &'a Ctx,
+    lock: &'a RefreshLock,
+    store: &'a Store,
+    profile: &'a ProfileName,
+    entries: &'a Entries,
+    kind: Kind,
+    /// The app the tokens were issued to, for a posting sign-in.
+    client_key: Option<&'a str>,
+}
+
+impl NewSignIn<'_> {
+    /// What the sign-in relied on while it waited on a person: the profile,
+    /// and the app.
+    fn check(&self, cfg: &Config) -> Result<(), CliError> {
+        same_profile(cfg, self.profile, self.entries)?;
+        if self.client_key.is_some() && cfg.client_key.as_deref() != self.client_key {
+            return Err(CliError::Other(
+                "the TikTok app was changed while this sign-in ran, so it was not kept".into(),
+            )
+            .with_remedy(format!("`{}` again", crate::cmd("auth login"))));
+        }
+        Ok(())
+    }
+
+    /// Store `tokens` and `record` the account. When the account cannot be
+    /// recorded, the sign-in stored before is put back, so a new account's
+    /// tokens never sit beside the old one's details.
+    fn keep(
+        &self,
+        tokens: &TokenSet,
+        record: impl FnOnce(&mut Account),
+    ) -> Result<Account, CliError> {
+        let before = self.lock.store_signin(|| {
+            self.check(&self.ctx.config()?)?;
+            // One that does not read is what this sign-in replaces.
+            let before = self.kind.get(self.store).ok().flatten();
+            self.kind.set(self.store, tokens)?;
+            Ok(before)
+        })?;
+        self.ctx
+            .update_config(|cfg| {
+                self.check(cfg)?;
+                let mut account = cfg.account(self.profile)?;
+                record(&mut account);
+                cfg.set_account(self.profile, &account)?;
+                Ok(account)
+            })
+            .inspect_err(|_| {
+                if let Err(e) = self.put_back(tokens, before.as_ref()) {
+                    eprintln!(
+                        "warning: the new sign-in is stored without its account's details, and \
+                         the one before could not be put back ({}); run `{}`, then sign in again",
+                        e.message(),
+                        crate::cmd("auth logout")
+                    );
+                }
+            })
+    }
+
+    /// Put `before` back, only while the entry still holds `ours`: another
+    /// run may have signed in, signed out or renewed since.
+    fn put_back(&self, ours: &TokenSet, before: Option<&TokenSet>) -> Result<(), CliError> {
+        self.lock.hold(|| {
+            let now = self.kind.get(self.store)?;
+            if now.is_none_or(|t| t.access_token != ours.access_token) {
+                return Ok(());
+            }
+            match before {
+                Some(b) => self.kind.set(self.store, b),
+                None => self.kind.delete(self.store).map(|_| ()),
+            }
+        })
+    }
 }
 
 /// The comments sign-in: TikTok's Social MCP server, as a public client it
@@ -249,18 +361,22 @@ fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
             .filter_map(|t| t["name"].as_str().map(str::to_string))
             .collect()
     };
-    lock.store_signin(|| {
-        same_profile(&ctx.config()?, &profile, &entries)?;
-        store.set_social_session(&tokens)
-    })?;
     // The client with the scopes: the stored sign-in renews only with the
     // client it was issued to, and another sign-in may have registered one
     // while this waited on a person.
-    ctx.update_account(&profile, &entries, |acct| {
+    NewSignIn {
+        ctx,
+        lock: &lock,
+        store: &store,
+        profile: &profile,
+        entries: &entries,
+        kind: Kind::Comments,
+        client_key: None,
+    }
+    .keep(&tokens, |acct| {
         acct.social_client_id = Some(client_id.clone());
         acct.social_redirect_uri = Some(redirect.clone());
         acct.social_scopes = tokens.scope.clone();
-        Ok(())
     })?;
 
     let needed = [
@@ -536,50 +652,15 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
     if lock.forget(|| store.delete_social_session())? {
         removed.push("comments");
     }
-    // --forget: this profile's settings go, and the vault is cleared (the
-    // client secret and its key) only when no other account has a sign-in
-    // in it: another profile's, or one from before profiles that no profile
-    // has adopted yet. The check and the clear are one critical section,
-    // under the lock every sign-in is stored under, with the config read
-    // inside it, so a profile added or signed in meanwhile is seen.
-    let mut cleared = 0;
-    let mut kept_for = Vec::new();
-    let mut unadopted_kept = false;
-    if a.forget {
-        (cleared, kept_for, unadopted_kept) = lock.hold(|| {
-            let cfg = ctx.config()?;
-            let mut kept = Vec::new();
-            for other in cfg.profiles.names().filter(|n| **n != profile) {
-                let e = crate::store::Entries::of(&cfg.profiles, other);
-                if store.vault().contains(&e.session)? || store.vault().contains(&e.social)? {
-                    kept.push(other.to_string());
-                }
-            }
-            let unadopted = cfg.profiles.legacy_owner().is_none() && store.has_legacy_sign_in()?;
-            if kept.is_empty() && !unadopted {
-                Ok((store.clear()?, kept, false))
-            } else {
-                Ok((0, kept, unadopted))
-            }
-        })?;
+    let vault = if a.forget {
+        clear_vault(ctx, &lock, &store)?
+    } else {
+        VaultCleared::default()
+    };
+    forget_account(ctx, &profile, &entries, &store, a)?;
+    if a.forget && entries.adopted() {
+        crate::config::scrub_pre_profiles(&ctx.store_cfg.path()?)?;
     }
-    // The settings of a sign-in stored since the deletes (the revoke and the
-    // lock may have waited) are that sign-in's: kept. Looking for one reads
-    // no keychain item.
-    ctx.update_account(&profile, &entries, |acct| {
-        let (posting, comments) = (store.has_session()?, store.has_social_session()?);
-        if a.forget && !posting && !comments {
-            *acct = crate::config::Account::default();
-            return Ok(());
-        }
-        if !a.comments && !posting {
-            acct.clear_posting();
-        }
-        if !comments {
-            acct.clear_social();
-        }
-        Ok(())
-    })?;
     output::emit(
         ctx.json(),
         "auth-logout",
@@ -589,9 +670,10 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
             "revoked": revoked,
             "profile": profile.as_str(),
             "forgot": a.forget,
-            "entries_cleared": cleared,
-            "vault_kept_for": kept_for,
-            "unadopted_sign_in_kept": unadopted_kept,
+            "entries_cleared": vault.entries,
+            "vault_kept_for": vault.kept_for,
+            "unadopted_sign_in_kept": vault.unadopted_kept,
+            "unclaimed_entries_kept": vault.unclaimed,
         }),
         |v| {
             let list = |k: &str| -> Vec<String> {
@@ -613,7 +695,8 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
             }
             let kept = list("vault_kept_for");
             let unadopted = v["unadopted_sign_in_kept"] == true;
-            if a.forget && kept.is_empty() && !unadopted {
+            let unclaimed = v["unclaimed_entries_kept"].as_u64().unwrap_or(0);
+            if a.forget && kept.is_empty() && !unadopted && unclaimed == 0 {
                 println!("The client secret and the vault's key are removed too.");
             } else if a.forget {
                 let mut holders = Vec::new();
@@ -626,6 +709,14 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
                          it)"
                     ));
                 }
+                if unclaimed > 0 {
+                    holders.push(format!(
+                        "{unclaimed} sign-in file(s) in {} that no profile names (a `{BIN} \
+                         profiles rename` that stopped partway finishes when run again; \
+                         otherwise, with every profile signed out, delete that folder)",
+                        store.vault().dir().display()
+                    ));
+                }
                 println!(
                     "The client secret and the vault's key are kept for {}.",
                     holders.join(" and ")
@@ -634,6 +725,80 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
         },
     );
     Ok(())
+}
+
+/// What `auth logout --forget` did with the vault.
+#[derive(Default)]
+struct VaultCleared {
+    entries: usize,
+    /// The profiles whose sign-ins kept it.
+    kept_for: Vec<String>,
+    /// A sign-in from before profiles that none has adopted kept it.
+    unadopted_kept: bool,
+    /// Entries that belong to no configured profile kept it: a rename that
+    /// moved them and did not commit, a profile an older version dropped.
+    unclaimed: usize,
+}
+
+/// `--forget`, after the profile's own sign-ins went: clear the vault (the
+/// client secret and its key) only when no other entry is left in it: a
+/// profile's, this one's included if another run just stored one, one from
+/// before profiles that no profile has adopted yet, or one nothing points
+/// to. Entries are counted by their files, so no key is read. The check and the
+/// clear are one critical section, under the lock every sign-in is stored
+/// under, with the config read inside it, so a profile added or signed in
+/// meanwhile is seen.
+fn clear_vault(ctx: &Ctx, lock: &RefreshLock, store: &Store) -> Result<VaultCleared, CliError> {
+    lock.hold(|| {
+        let cfg = ctx.config()?;
+        let mut out = VaultCleared::default();
+        let mut known = 0;
+        for name in cfg.profiles.names() {
+            let e = Entries::of(&cfg.profiles, name);
+            let held = store.sign_ins_at(&e)?;
+            known += held;
+            if held > 0 {
+                out.kept_for.push(name.to_string());
+            }
+        }
+        if cfg.profiles.legacy_owner().is_none() {
+            let held = store.sign_ins_at(&Entries::before_profiles())?;
+            known += held;
+            out.unadopted_kept = held > 0;
+        }
+        let sign_ins = store.entry_count()? - usize::from(store.has_client_secret()?);
+        out.unclaimed = sign_ins.saturating_sub(known);
+        if sign_ins == 0 {
+            out.entries = store.clear()?;
+        }
+        Ok(out)
+    })
+}
+
+/// Forget what a logout deleted the sign-ins of. The settings of a sign-in
+/// stored since the deletes (the revoke and the lock may have waited) are
+/// that sign-in's: kept. Looking for one reads no keychain item.
+fn forget_account(
+    ctx: &Ctx,
+    profile: &ProfileName,
+    entries: &Entries,
+    store: &Store,
+    a: &LogoutArgs,
+) -> Result<Account, CliError> {
+    ctx.update_account(profile, entries, |acct| {
+        let (posting, comments) = (store.has_session()?, store.has_social_session()?);
+        if a.forget && !posting && !comments {
+            *acct = Account::default();
+            return Ok(());
+        }
+        if !a.comments && !posting {
+            acct.clear_posting();
+        }
+        if !comments {
+            acct.clear_social();
+        }
+        Ok(())
+    })
 }
 
 fn set_client(ctx: &Ctx, a: &SetClientArgs) -> Result<(), CliError> {
@@ -699,6 +864,259 @@ fn read_stdin_secret(what: &str) -> Result<Secret, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pk_cli_auth::vault::{MemoryKeys, Vault};
+    use pk_cli_config::profile::ProfileArg;
+    use pk_cli_config::ConfigStore;
+    use pk_cli_core::CommonArgs;
+
+    const APP: &str = "awexamplekey0001";
+
+    /// Profile `work`, signed in for posting as `old.example`, with the app
+    /// set; everything in a directory of the test's own.
+    struct Fixture {
+        dir: std::path::PathBuf,
+        ctx: Ctx,
+        lock: RefreshLock,
+        store: Store,
+        work: ProfileName,
+        entries: Entries,
+    }
+
+    fn fixture(name: &str) -> Fixture {
+        let dir = std::env::temp_dir().join(format!("tiktok-auth-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ctx = Ctx::new(CommonArgs::default(), None, ProfileArg::default());
+        ctx.store_cfg = ConfigStore::new(BIN)
+            .with_override(Some(dir.join("config.json")))
+            .with_lock_dir(&dir)
+            .with_lock_wait(Duration::from_millis(500));
+        let work = ProfileName::parse("work").unwrap();
+        let entries = ctx
+            .update_config(|cfg| {
+                cfg.set("client_key", APP)?;
+                cfg.profiles.add(work.clone());
+                let old = Account {
+                    username: Some("old.example".into()),
+                    social_scopes: Some("comment.list".into()),
+                    ..Account::default()
+                };
+                cfg.set_account(&work, &old)?;
+                Ok(Entries::of(&cfg.profiles, &work))
+            })
+            .unwrap();
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")))
+            .for_profile(entries.clone());
+        store.set_session(&tokens("old")).unwrap();
+        Fixture {
+            lock: RefreshLock::at(dir.join("token-refresh.lock")),
+            dir,
+            ctx,
+            store,
+            work,
+            entries,
+        }
+    }
+
+    fn tokens(access: &str) -> TokenSet {
+        serde_json::from_value(json!({
+            "access_token": access,
+            "token_type": "Bearer",
+            "refresh_token": "synthetic-refresh",
+            "obtained_at": 1
+        }))
+        .unwrap()
+    }
+
+    impl Fixture {
+        fn sign_in(&self, access: &str) -> Result<Account, CliError> {
+            NewSignIn {
+                ctx: &self.ctx,
+                lock: &self.lock,
+                store: &self.store,
+                profile: &self.work,
+                entries: &self.entries,
+                kind: Kind::Posting,
+                client_key: Some(APP),
+            }
+            .keep(&tokens(access), |a| a.username = Some("new.example".into()))
+        }
+
+        fn stored(&self) -> Option<String> {
+            self.store
+                .session()
+                .unwrap()
+                .map(|t| t.access_token.clone())
+        }
+
+        fn username(&self) -> Option<String> {
+            let cfg = self.ctx.config().unwrap();
+            cfg.account(&self.work).unwrap().username
+        }
+
+        fn rename_away(&self) {
+            let home = ProfileName::parse("home").unwrap();
+            self.ctx
+                .update_config(|cfg| cfg.profiles.rename(&self.work, &home))
+                .unwrap();
+        }
+
+        /// The config's lock, held as another run would.
+        fn hold_config(&self) -> std::fs::File {
+            let file = std::fs::File::create(self.ctx.store_cfg.lock_path().unwrap()).unwrap();
+            file.lock().unwrap();
+            file
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn logout_args(forget: bool) -> LogoutArgs {
+        LogoutArgs {
+            revoke: false,
+            comments: false,
+            forget,
+        }
+    }
+
+    #[test]
+    fn a_sign_in_is_kept_with_its_account() {
+        let f = fixture("login");
+        f.sign_in("new").unwrap();
+        assert_eq!(f.stored().as_deref(), Some("new"));
+        assert_eq!(f.username().as_deref(), Some("new.example"));
+    }
+
+    #[test]
+    fn a_sign_in_whose_account_is_not_recorded_puts_the_old_one_back() {
+        let f = fixture("login-restore");
+        let held = f.hold_config();
+        assert_eq!(f.sign_in("new").unwrap_err().exit_code(), 5);
+        assert_eq!(f.stored().as_deref(), Some("old"));
+        // With none before, none is left.
+        f.store.delete_session().unwrap();
+        f.sign_in("new").unwrap_err();
+        assert_eq!(f.stored(), None);
+        drop(held);
+        assert_eq!(f.username().as_deref(), Some("old.example"));
+    }
+
+    #[test]
+    fn a_failed_sign_in_leaves_what_another_run_stored_since() {
+        let f = fixture("login-other");
+        let _held = f.hold_config();
+        std::thread::scope(|scope| {
+            let f = &f;
+            scope.spawn(move || {
+                while f.stored().as_deref() != Some("new") {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                f.lock
+                    .hold(|| f.store.set_session(&tokens("theirs")))
+                    .unwrap();
+            });
+            f.sign_in("new").unwrap_err();
+        });
+        assert_eq!(f.stored().as_deref(), Some("theirs"));
+    }
+
+    #[test]
+    fn a_sign_in_is_refused_when_its_profile_or_app_changed_meanwhile() {
+        let f = fixture("login-app");
+        f.ctx
+            .update_config(|cfg| cfg.set("client_key", "awexamplekey0002"))
+            .unwrap();
+        assert_eq!(f.sign_in("new").unwrap_err().exit_code(), 1);
+        assert_eq!(f.stored().as_deref(), Some("old"));
+
+        let f = fixture("login-renamed");
+        f.rename_away();
+        assert_eq!(f.sign_in("new").unwrap_err().exit_code(), 1);
+        assert_eq!(f.stored().as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn a_logout_forgets_only_what_is_not_signed_in_again() {
+        for forget in [false, true] {
+            // Another run signed in between the deletes and the config.
+            let f = fixture(&format!("logout-again-{forget}"));
+            f.store.delete_session().unwrap();
+            f.sign_in("theirs").unwrap();
+            let args = logout_args(forget);
+            if forget {
+                let vault = clear_vault(&f.ctx, &f.lock, &f.store).unwrap();
+                assert_eq!((vault.entries, vault.kept_for), (0, vec!["work".into()]));
+            }
+            let left = forget_account(&f.ctx, &f.work, &f.entries, &f.store, &args).unwrap();
+            assert_eq!(f.stored().as_deref(), Some("theirs"));
+            assert_eq!(left.username.as_deref(), Some("new.example"));
+            assert_eq!(left.social_scopes, None);
+
+            // With nobody signed in again, the account goes.
+            f.store.delete_session().unwrap();
+            forget_account(&f.ctx, &f.work, &f.entries, &f.store, &args).unwrap();
+            assert_eq!(f.username(), None);
+        }
+    }
+
+    #[test]
+    fn a_forget_keeps_the_vault_while_any_entry_is_left() {
+        let f = fixture("forget-unclaimed");
+        let secret = Secret::new("synthetic-client-secret");
+        f.store.set_client_secret(&secret).unwrap();
+        // A rename moved the sign-in and stopped before the config: no
+        // profile names `home/session`.
+        f.store.vault().rename_profile("work", "home").unwrap();
+        let vault = clear_vault(&f.ctx, &f.lock, &f.store).unwrap();
+        assert_eq!((vault.entries, vault.unclaimed), (0, 1));
+        assert!(vault.kept_for.is_empty() && !vault.unadopted_kept);
+        assert!(f.store.vault().contains("home/session").unwrap());
+        assert!(f.store.has_client_secret().unwrap());
+        // With only the app's secret left, it goes.
+        f.store.vault().delete("home/session").unwrap();
+        let vault = clear_vault(&f.ctx, &f.lock, &f.store).unwrap();
+        assert_eq!((vault.entries, vault.unclaimed), (1, 0));
+        assert!(!f.store.has_client_secret().unwrap());
+    }
+
+    #[test]
+    fn a_logout_refuses_a_profile_renamed_meanwhile() {
+        let f = fixture("logout-renamed");
+        f.store.delete_session().unwrap();
+        f.rename_away();
+        let before = f.ctx.config().unwrap();
+        let err =
+            forget_account(&f.ctx, &f.work, &f.entries, &f.store, &logout_args(true)).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert_eq!(f.ctx.config().unwrap(), before);
+    }
+
+    #[test]
+    fn a_forget_waits_for_a_sign_in_being_stored_and_keeps_the_vault() {
+        let f = fixture("forget-wait");
+        f.store.delete_session().unwrap();
+        let (held, wait) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let f = &f;
+            scope.spawn(move || {
+                RefreshLock::at(f.lock.path())
+                    .hold(|| {
+                        held.send(()).unwrap();
+                        std::thread::sleep(Duration::from_millis(400));
+                        f.store.set_session(&tokens("theirs"))
+                    })
+                    .unwrap();
+            });
+            wait.recv().unwrap();
+            let vault = clear_vault(&f.ctx, &f.lock, &f.store).unwrap();
+            assert_eq!(vault.kept_for, ["work"]);
+        });
+        assert_eq!(f.stored().as_deref(), Some("theirs"));
+    }
 
     #[test]
     fn user_fields_follow_the_granted_scopes() {

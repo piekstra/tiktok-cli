@@ -38,6 +38,9 @@ creator-portal does, and fails on a `null` anywhere but a count.
   (`config::update`, the locked read-modify-write), never load then save.
   Network and keychain work comes first; the closure re-checks what that
   work relied on.
+- A post history moves, goes and gains a post's first record only under the
+  config's lock (`Host::settle_history`, `Ctx::record_post`), so it is never
+  written under a name that is gone. That record comes before the upload.
 - Every command that touches an account or its credentials requires
   `--profile <NAME>` (cli-common DESIGN.md §2.5): no default profile, no
   `TIKTOK_PROFILE`, no config value that picks one, a lone profile never

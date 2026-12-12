@@ -86,9 +86,11 @@ no TikTok data is sent there.</p>
     TikTok to revoke that profile's sign-ins and deletes them from your
     computer. Without <code>--revoke</code> it only deletes them. Adding
     <code>--forget</code> also deletes the profile's settings, and once no
-    other account is signed in, the client secret and the store's key.
+    other sign-in is left in the store, the client secret and the store's key.
     <code>tiktok profiles remove &lt;NAME&gt;</code> deletes a profile with
-    its sign-ins, settings and posting history.</li>
+    its sign-ins, settings and posting history. Both also take the account's
+    details out of the copy of the settings file kept when upgrading to
+    profiles, when they came from that account.</li>
   <li>You can also remove tiktok-cli's access at any time in the TikTok
     app's security settings, among the apps you have given access to. Then
     run <code>tiktok --profile &lt;NAME&gt; auth logout</code> to delete the

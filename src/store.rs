@@ -66,6 +66,14 @@ impl Entries {
         }
     }
 
+    /// The bare entries 0.1 wrote.
+    pub fn before_profiles() -> Entries {
+        Entries {
+            session: SESSION.into(),
+            social: SOCIAL_SESSION.into(),
+        }
+    }
+
     /// Whether these are the adopted, pre-profiles entries.
     pub fn adopted(&self) -> bool {
         self.session == SESSION
@@ -205,7 +213,39 @@ impl Store {
     /// `Vault::contains` looks for the entry's file and decrypts nothing, so
     /// it can never raise a dialog.
     pub fn has_legacy_sign_in(&self) -> Result<bool, CliError> {
-        Ok(self.vault.contains(SESSION)? || self.vault.contains(SOCIAL_SESSION)?)
+        Ok(self.sign_ins_at(&Entries::before_profiles())? > 0)
+    }
+
+    /// How many of a profile's two sign-ins are stored. Reads no keychain
+    /// item.
+    pub fn sign_ins_at(&self, e: &Entries) -> Result<usize, CliError> {
+        Ok(usize::from(self.vault.contains(&e.session)?)
+            + usize::from(self.vault.contains(&e.social)?))
+    }
+
+    /// How many entries the vault holds, counted by their files (each named
+    /// by a SHA-256): the key is not read, so one that no profile names, or
+    /// that no longer decrypts, counts too.
+    pub fn entry_count(&self) -> Result<usize, CliError> {
+        let dir = self.vault.dir();
+        let failed = |e: std::io::Error| CliError::Other(format!("listing {}: {e}", dir.display()));
+        let files = match std::fs::read_dir(dir) {
+            Ok(files) => files,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(failed(e)),
+        };
+        let mut count = 0;
+        for file in files {
+            let path = file.map_err(failed)?.path();
+            let hashed = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()));
+            if hashed && path.extension().is_none_or(|x| x != "tmp") {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     /// Remove every entry and the vault's key; how many entries there were.

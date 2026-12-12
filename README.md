@@ -46,7 +46,9 @@ and `<profile>/social-session`, its own account settings under
 **Upgrading from 0.1.** The sign-in 0.1 stored is not lost: `tiktok profiles
 adopt <NAME>` makes it profile `<NAME>`. That profile keeps reading the
 vault entries, settings and `history.json` 0.1 wrote, where they are, so the
-Keychain asks for nothing new. Adoption reads no keychain item. The first
+Keychain asks for nothing new. Adoption reads no keychain item. Until a
+profile adopts it, `profiles add` names `profiles adopt`, and `posts create`
+refuses a video 0.1 already sent unless `--again` is given. The first
 time 0.2 writes the config it keeps 0.1's as `config.json.pre-profiles`;
 CHANGELOG.md's "Rolling back to 0.1" says how to go back.
 ```
@@ -187,7 +189,8 @@ send the same reply twice. It follows, likes and comments on nothing else.
 ## Output and exit codes
 
 One JSON document per run with `--json`, tagged `schema: "<name>/v1"`. Exit
-codes: 0 ok, 2 usage, 3 sign-in, 4 not found, 5 TikTok refused or failed, 6
+codes: 0 ok, 1 another failure, 2 usage, 3 sign-in, 4 not found, 5 TikTok
+refused or failed, or another run held the config's lock for 10 seconds, 6
 confirmation needed (a write without `--force` and no terminal).
 
 ## License

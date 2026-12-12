@@ -672,6 +672,7 @@ fn adopt_names_the_sign_in_from_before_profiles() {
     let account = cfg["profiles"]["work"].as_object().unwrap().clone();
     let top = cfg.as_object_mut().unwrap();
     top.remove("profiles");
+    top.remove("config_version");
     top.extend(account);
     std::fs::write(&path, cfg.to_string()).unwrap();
 
@@ -704,6 +705,16 @@ fn adopt_names_the_sign_in_from_before_profiles() {
         .args(["profiles", "adopt", "other", "--json"])
         .assert()
         .code(2);
+
+    // Forgetting it takes the account out of the rollback copy too.
+    let copy = path.with_file_name("config.json.pre-profiles");
+    assert!(std::fs::read_to_string(&copy)
+        .unwrap()
+        .contains("pixel.example"));
+    env.json_as("home", &["auth", "logout", "--forget"]);
+    let left = std::fs::read_to_string(&copy).unwrap();
+    assert!(left.contains("awexamplekey0001"));
+    assert!(!left.contains("pixel.example") && !left.contains("open_id"));
 }
 
 #[test]
@@ -738,4 +749,161 @@ fn forget_keeps_a_sign_in_from_before_profiles_no_profile_adopted() {
     assert_eq!(out["unadopted_sign_in_kept"], false);
     assert_eq!(out["vault_kept_for"], serde_json::json!([]));
     assert!(!vault.contains("client-secret").unwrap());
+}
+
+/// Change the test config's JSON in place.
+fn edit_config(env: &Env, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    let path = env.config.join("tiktok").join("config.json");
+    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    change(cfg.as_object_mut().unwrap());
+    std::fs::write(&path, cfg.to_string()).unwrap();
+}
+
+#[test]
+fn a_video_0_1_sent_is_not_posted_again_by_an_unadopted_upgrade() {
+    use tiktok::history::{file_sha256, History, Record};
+    // 0.1's history, and the same account signed in again as `work`
+    // instead of adopted.
+    let env = Env::signed_in();
+    let video = env.video(1_000);
+    let old = History::before_profiles(&env.config.join("tiktok").join("config.json"));
+    old.put(&Record {
+        publish_id: "v_inbox_file~v2.1".into(),
+        mode: "draft".into(),
+        video: "clip.mp4".into(),
+        sha256: file_sha256(&video).unwrap(),
+        created_at: "2026-12-10T15:00:00Z".into(),
+        status: "draft".into(),
+        ..Record::default()
+    })
+    .unwrap();
+    let post = ["posts", "create", video.to_str().unwrap(), "--draft"];
+    let refused = || {
+        let e = env.fails(&[&post[..], &["--force"]].concat(), 2);
+        let remedy = e["error"]["remedy"].as_str().unwrap();
+        assert!(remedy.contains("profiles adopt") && remedy.contains("--again"));
+        assert!(env
+            .mock
+            .state
+            .lock()
+            .unwrap()
+            .bodies
+            .iter()
+            .all(|(line, _)| !line.contains("/v2/post/publish/")));
+    };
+    // 0.1's account unknown, then the same one under another app's open id.
+    refused();
+    edit_config(&env, |cfg| {
+        cfg.insert("username".into(), "pixel.example".into());
+        cfg.insert("open_id".into(), "_other-app".into());
+    });
+    refused();
+    // --again sends it; so does a video 0.1 never sent.
+    env.json(&[&post[..], &["--again", "--dry-run"]].concat());
+    let other = env.video(2_000);
+    env.json(&[
+        "posts",
+        "create",
+        other.to_str().unwrap(),
+        "--draft",
+        "--dry-run",
+    ]);
+    // Another account is not blocked.
+    edit_config(&env, |cfg| {
+        cfg.insert("username".into(), "other.example".into());
+    });
+    env.json(&[&post[..], &["--dry-run"]].concat());
+    // Nor is this one once a profile has the history.
+    edit_config(&env, |cfg| {
+        cfg.remove("username");
+        cfg.remove("open_id");
+    });
+    refused();
+    env.bare()
+        .args(["profiles", "adopt", "home"])
+        .assert()
+        .success();
+    env.json(&[&post[..], &["--dry-run"]].concat());
+    env.fails_as("home", &[&post[..], &["--force"]].concat(), 2);
+}
+
+#[test]
+fn profiles_add_names_adopt_while_0_1_left_something() {
+    let env = Env::new();
+    let add = |name: &str| {
+        let out = env
+            .bare()
+            .args(["profiles", "add", name, "--json"])
+            .assert()
+            .success();
+        serde_json::from_slice::<Value>(&out.get_output().stdout).unwrap();
+        String::from_utf8_lossy(&out.get_output().stderr).to_string()
+    };
+    assert!(!add("one").contains("adopt"));
+    // A sign-in alone, then a history alone.
+    let dir = env.config.join("tiktok");
+    let vault = tiktok::store::test_vault(&dir.join("vault"));
+    vault
+        .put("social-session", &pk_cli_secrets::Secret::new("{}"))
+        .unwrap();
+    assert!(add("two").contains("tiktok profiles adopt two"));
+    vault.delete("social-session").unwrap();
+    assert!(!add("three").contains("adopt"));
+    std::fs::write(dir.join("history.json"), "[]").unwrap();
+    assert!(add("four").contains("tiktok profiles adopt four"));
+    env.bare()
+        .args(["profiles", "adopt", "home"])
+        .assert()
+        .success();
+    assert!(!add("five").contains("adopt"));
+}
+
+#[test]
+fn a_post_stops_before_the_upload_when_its_profile_goes_meanwhile() {
+    for change in [
+        &["profiles", "rename", "work", "home"][..],
+        &["profiles", "remove", "work", "--force"],
+    ] {
+        let env = Env::signed_in();
+        let dir = env.config.join("tiktok");
+        // An earlier post, so there is a history to move or remove.
+        let first = env.video(1_000);
+        env.json(&[
+            "posts",
+            "create",
+            first.to_str().unwrap(),
+            "--draft",
+            "--force",
+        ]);
+        assert!(dir.join("history-work.json").exists());
+        let uploads = env.mock.state.lock().unwrap().ranges.len();
+
+        let mut run = env.bare();
+        run.args(change);
+        env.mock.state.lock().unwrap().on_init = Some(Box::new(move || {
+            run.assert().success();
+        }));
+        let video = env.video(2_000);
+        let e = env.fails(
+            &[
+                "posts",
+                "create",
+                video.to_str().unwrap(),
+                "--draft",
+                "--force",
+            ],
+            1,
+        );
+        assert!(e["error"]["message"].as_str().unwrap().contains("renamed"));
+        assert_eq!(env.mock.state.lock().unwrap().ranges.len(), uploads);
+        assert!(!dir.join("history-work.json").exists());
+        let moved = std::fs::read_to_string(dir.join("history-home.json"));
+        if change[1] == "rename" {
+            // The earlier record followed the name, alone.
+            let records: Value = serde_json::from_str(&moved.unwrap()).unwrap();
+            assert_eq!(records.as_array().unwrap().len(), 1);
+        } else {
+            assert!(moved.is_err());
+        }
+    }
 }

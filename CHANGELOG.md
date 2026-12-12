@@ -19,8 +19,9 @@
   `self-update` and `completions`.
 - `auth logout --forget` removes that profile's sign-ins and settings. It
   clears the vault (the client secret and the key) only when no other
-  account has a sign-in in it: another profile (`vault_kept_for`), or the
-  0.1 sign-in while no profile has adopted it (`unadopted_sign_in_kept`).
+  sign-in is left in it: a profile's (`vault_kept_for`), the 0.1 one while
+  no profile has adopted it (`unadopted_sign_in_kept`), or one no profile
+  names, such as a half-finished rename's (`unclaimed_entries_kept`).
   The check and the clear run under the refresh lock, with the config read
   inside it.
 - `auth status`, `auth login` and `auth logout` answer with `profile`.
@@ -31,6 +32,9 @@
 
 - The first time 0.2 writes a config 0.1 wrote, it keeps a copy as
   `~/.config/tiktok/config.json.pre-profiles`, once. See "Rolling back".
+  0.2 marks every config it writes with `config_version`; a config with none
+  is 0.1's. `auth logout --forget` and `profiles remove` of the adopted
+  profile take the account's details out of the copy.
 - `profiles rename` and `profiles remove` can be run again after a failure
   partway: every check comes before the first move, and a step already done
   counts as done.
@@ -57,6 +61,15 @@ file and reads no keychain item. The adopted profile keeps reading those
 entries, the account keys at the top of the config and `history.json`; its
 first sign-in or logout moves the account keys under `profiles.<NAME>`.
 
+While 0.1 left a sign-in or a post history that no profile has adopted:
+
+- `profiles add` says so on stderr and names `profiles adopt`.
+- `posts create` checks 0.1's `history.json` too, and refuses a video it
+  holds unless `--again` is given, so signing in again instead of adopting
+  does not post it twice. It skips the check when 0.1's account is known to
+  be a different one.
+- `profiles adopt` takes a history alone, when 0.1 was signed out.
+
 ### Rolling back to 0.1
 
 0.1 does not know `profiles`. It loads a 0.2 config, ignores the key, and
@@ -66,6 +79,8 @@ drops it on its next write. To go back:
 2. Restore the 0.1 config: `cp ~/.config/tiktok/config.json.pre-profiles
    ~/.config/tiktok/config.json`. Settings changed under 0.2 since (`config
    set`) are lost with it; set them again.
+   After the adopted profile was removed or forgotten, the copy holds only
+   the app's settings.
 3. The profile that adopted the 0.1 sign-in used the bare `session`,
    `social-session` and `history.json` in place, so 0.1 finds them, unless
    that profile was removed or forgot its sign-in: then run `tiktok auth
@@ -88,5 +103,14 @@ nothing to restore.
 - `auth login`, `auth logout`, `profiles rename` and `profiles remove` exit
   1, naming what to run, when another run renamed, removed or changed the
   profile while they worked.
+- `auth login` keeps a new sign-in and its account's details together: when
+  the details cannot be written, the sign-in stored before is put back. It
+  is refused when the TikTok app was changed while it ran.
+- `posts create` stops before the upload when its profile was renamed,
+  removed or signed in to another account meanwhile, or when another run has
+  just sent the same video. A post history moves or goes with its profile in
+  the same locked step.
+- A post TikTok already took no longer fails when its history record cannot
+  be updated: it warns.
 - `profiles rename` and `profiles remove` hold the token renewal's lock
   while the sign-ins move or go.

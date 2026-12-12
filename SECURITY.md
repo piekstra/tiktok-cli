@@ -41,10 +41,12 @@ as TikTok gave it, sends no token with it, and never logs it.
 `tiktok --profile <NAME> auth logout --revoke` revokes that profile's
 sign-ins at TikTok and removes them; `--comments` limits that to the
 comments sign-in. `--forget` also removes the profile's settings, and once
-no other account has a sign-in in the vault (another profile, or the 0.1
-sign-in no profile has adopted yet), the client secret and the vault's key.
+no other sign-in is left in the vault (another profile's, the 0.1 sign-in no
+profile has adopted yet, or one no profile names), the client secret and the vault's key.
 `tiktok profiles remove <NAME>` removes a profile's sign-ins, settings and
-history.
+history. For the profile that adopted the 0.1 sign-in, both also take the
+account's details out of `config.json.pre-profiles`, which keeps the app's
+settings.
 
 Every command that reads a sign-in needs `--profile <NAME>` and checks it
 before the vault or the network is touched: there is no default profile and

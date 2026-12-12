@@ -44,7 +44,7 @@ pub fn registration(ctx: &Ctx) -> Result<(), CliError> {
             "comments": format!("Comments need no app: `{BIN} --profile <NAME> auth login --comments` signs in to TikTok's Social MCP server, which registers tiktok as a client the first time."),
             "limits": [
                 "An app TikTok has not audited posts directly only as only-me, and only to an account set to private; TikTok's audit does not take a tool for posting to your own accounts.",
-                "A draft (`posts create --draft`) lands in the TikTok app's inbox, where the post is finished with its caption and audience.",
+                "A draft (`tiktok --profile <NAME> posts create --draft`) lands in the TikTok app's inbox, where the post is finished with its caption and audience.",
             ],
         }),
         |v| {

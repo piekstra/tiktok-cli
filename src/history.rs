@@ -56,6 +56,11 @@ impl History {
         }
     }
 
+    /// The history 0.1 kept, `history.json`: the adopted profile's.
+    pub fn before_profiles(config: &Path) -> History {
+        History::beside(config, "", true)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

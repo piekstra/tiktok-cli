@@ -412,10 +412,10 @@ fn reply(ctx: &Ctx, a: &ReplyArgs) -> Result<(), CliError> {
     let made = social.call(social::TOOL_REPLY, args)?;
     let reply_id = id_of(&made["comment_id"]);
     if reply_id.is_empty() {
-        return Err(CliError::Upstream(
-            "TikTok answered the reply without its id; `comments list` shows whether it is there"
-                .into(),
-        ));
+        return Err(CliError::Upstream(format!(
+            "TikTok answered the reply without its id; `{}` shows whether it is there",
+            crate::cmd(&format!("comments list {post_id}"))
+        )));
     }
     dto["reply_id"] = json!(reply_id);
     // Read back: the reply is reported from the thread, not from the answer.
