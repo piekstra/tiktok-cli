@@ -4,7 +4,11 @@
 //! own app at developers.tiktok.com, and TikTok's guidelines forbid putting
 //! a client secret in an open-source project. The secret is kept in the
 //! vault (`auth set-client --stdin`), never here.
+//!
+//! The app is shared by every profile; each profile's account settings are
+//! under `profiles.<name>`.
 
+use pk_cli_config::profile::{ProfileName, Profiles};
 use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +21,9 @@ pub const KEYS: &str = "client_key, port, scopes";
 /// same with the wildcard port `*`.
 pub const DEFAULT_PORT: u16 = 53690;
 
+/// The settings. `client_key`, `port` and `scopes` belong to the TikTok app,
+/// which every profile shares. What belongs to one account is kept per
+/// profile, under `profiles.<name>` ([`Account`]).
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Config {
     /// The app's client key, from its Credentials section at
@@ -30,22 +37,37 @@ pub struct Config {
     /// scope tiktok uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<String>,
-    /// The signed-in account's open id. Set by `auth login`.
+    /// The account tiktok signed in to before it had profiles, at the top
+    /// level where that version wrote it. Read only for the profile that
+    /// adopted that sign-in (`profiles adopt`), and moved under it the first
+    /// time that profile's account settings are written.
+    #[serde(flatten)]
+    pub legacy: Account,
+    /// The profiles, one per TikTok account: name to [`Account`]. Every
+    /// command that acts on an account names one with `--profile`.
+    #[serde(default, skip_serializing_if = "Profiles::is_empty")]
+    pub profiles: Profiles,
+}
+
+/// What tiktok records about one signed-in account.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Account {
+    /// The account's open id. Set by `auth login`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_id: Option<String>,
-    /// The signed-in account's username (`@…`), for post addresses. Set by
-    /// `auth login` when `user.info.profile` was granted.
+    /// The account's username (`@…`), for post addresses. Set by `auth
+    /// login` when `user.info.profile` was granted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
-    /// The signed-in account's display name. Set by `auth login`.
+    /// The account's display name. Set by `auth login`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     /// The scopes TikTok granted at the last `auth login`, so a command
     /// whose scope is missing says so before any request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted_scopes: Option<String>,
-    /// The client id TikTok's Social MCP server issued to this install at
-    /// `auth login --comments` (dynamic registration; no secret).
+    /// The client id TikTok's Social MCP server issued at `auth login
+    /// --comments` (dynamic registration; no secret).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub social_client_id: Option<String>,
     /// The redirect that client was registered with: a sign-in on another
@@ -55,6 +77,22 @@ pub struct Config {
     /// The scopes TikTok granted at the last `auth login --comments`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub social_scopes: Option<String>,
+}
+
+impl Account {
+    /// Forget the account `auth login` recorded.
+    pub fn clear_posting(&mut self) {
+        self.open_id = None;
+        self.username = None;
+        self.display_name = None;
+        self.granted_scopes = None;
+    }
+
+    /// Forget the comments sign-in's scopes; the client registration stays
+    /// for the next sign-in.
+    pub fn clear_social(&mut self) {
+        self.social_scopes = None;
+    }
 }
 
 impl Config {
@@ -111,16 +149,26 @@ impl Config {
         Ok(())
     }
 
-    /// Forget the account `auth login` recorded.
-    pub fn clear_account(&mut self) {
-        self.open_id = None;
-        self.username = None;
-        self.display_name = None;
-        self.granted_scopes = None;
+    /// The account settings of profile `name`. The profile that adopted the
+    /// sign-in from before profiles reads the old top-level ones until its
+    /// own are first written.
+    pub fn account(&self, name: &ProfileName) -> Result<Account, CliError> {
+        let own: Account = self.profiles.settings(name)?;
+        if own == Account::default() && self.profiles.legacy_credential(name).is_some() {
+            return Ok(self.legacy.clone());
+        }
+        Ok(own)
     }
 
-    pub fn clear_social(&mut self) {
-        self.social_scopes = None;
+    /// Write profile `name`'s account settings. For the adopted profile this
+    /// moves the old top-level ones under it: [`Config::account`] read them
+    /// into `account` first.
+    pub fn set_account(&mut self, name: &ProfileName, account: &Account) -> Result<(), CliError> {
+        self.profiles.set_settings(name, account)?;
+        if self.profiles.legacy_credential(name).is_some() {
+            self.legacy = Account::default();
+        }
+        Ok(())
     }
 }
 

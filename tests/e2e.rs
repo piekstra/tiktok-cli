@@ -64,6 +64,9 @@ fn nulls_outside_counts(v: &Value) -> usize {
 
 const SERVICE: &str = "piekstra.tiktok.hermetic-tests";
 
+/// The profile every test signs in as, unless it names another.
+const PROFILE: &str = "work";
+
 struct Env {
     mock: Mock,
     config: std::path::PathBuf,
@@ -96,6 +99,10 @@ impl Env {
             .args(["config", "set", "port", &free_port().to_string()])
             .assert()
             .success();
+        env.tt()
+            .args(["profiles", "add", PROFILE])
+            .assert()
+            .success();
         env
     }
 
@@ -107,7 +114,20 @@ impl Env {
         ]
     }
 
+    /// `tiktok --profile work`.
     fn tt(&self) -> Command {
+        self.tt_as(PROFILE)
+    }
+
+    /// `tiktok --profile <profile>`.
+    fn tt_as(&self, profile: &str) -> Command {
+        let mut cmd = self.bare();
+        cmd.args(["--profile", profile]);
+        cmd
+    }
+
+    /// `tiktok` with no profile.
+    fn bare(&self) -> Command {
         let mut cmd = support_bin::command();
         for (k, v) in self.vars() {
             cmd.env(k, v);
@@ -121,6 +141,26 @@ impl Env {
         serde_json::from_slice(&out.get_output().stdout).unwrap()
     }
 
+    fn json_as(&self, profile: &str, args: &[&str]) -> Value {
+        let out = self
+            .tt_as(profile)
+            .args(args)
+            .arg("--json")
+            .assert()
+            .success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    }
+
+    fn fails_as(&self, profile: &str, args: &[&str], code: i32) -> Value {
+        let out = self
+            .tt_as(profile)
+            .args(args)
+            .arg("--json")
+            .assert()
+            .code(code);
+        serde_json::from_slice(&out.get_output().stdout).unwrap_or(Value::Null)
+    }
+
     fn fails(&self, args: &[&str], code: i32) -> Value {
         let out = self.tt().args(args).arg("--json").assert().code(code);
         serde_json::from_slice(&out.get_output().stdout).unwrap_or(Value::Null)
@@ -129,12 +169,23 @@ impl Env {
     /// `auth login [extra]`, answering TikTok's redirect the way the
     /// browser would: the printed address's `state`, and the code.
     fn sign_in(&self, extra: &[&str]) -> Value {
+        self.sign_in_as(PROFILE, extra)
+    }
+
+    fn sign_in_as(&self, profile: &str, extra: &[&str]) -> Value {
         let mut cmd = StdCommand::new(support_bin::path());
         for (k, v) in self.vars() {
             cmd.env(k, v);
         }
         let mut child = cmd
-            .args(["auth", "login", "--no-browser", "--json"])
+            .args([
+                "--profile",
+                profile,
+                "auth",
+                "login",
+                "--no-browser",
+                "--json",
+            ])
             .args(extra)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -566,4 +617,88 @@ fn logout_comments_keeps_the_posting_sign_in() {
     let all = env.json(&["auth", "logout"]);
     assert_eq!(all["removed"], serde_json::json!(["posting"]));
     env.fails(&["posts", "list"], 3);
+}
+
+#[test]
+fn profiles_keep_their_sign_ins_apart() {
+    let env = Env::signed_in();
+    env.bare()
+        .args(["profiles", "add", "home"])
+        .assert()
+        .success();
+    // The other profile is not signed in: the app is shared, the sign-in
+    // is not.
+    let status = env.json_as("home", &["auth", "status"]);
+    assert_eq!(status["profile"], "home");
+    assert_eq!(status["posting"]["signed_in"], false);
+    assert_eq!(status["client_secret_stored"], true);
+    let err = env.fails_as("home", &["account"], 3);
+    assert!(err["error"]["remedy"]
+        .as_str()
+        .unwrap()
+        .contains("tiktok --profile home auth login"));
+    // Signing out one leaves the other signed in, and --forget on it keeps
+    // the vault for the other.
+    let out = env.json_as("home", &["auth", "logout", "--forget"]);
+    assert_eq!(out["vault_kept_for"], serde_json::json!(["work"]));
+    let status = env.json(&["auth", "status", "--check"]);
+    assert_eq!(status["posting"]["session_valid"], true);
+    // Renamed, the profile keeps its sign-in.
+    env.bare()
+        .args(["profiles", "rename", "work", "studio"])
+        .assert()
+        .success();
+    let status = env.json_as("studio", &["auth", "status", "--check"]);
+    assert_eq!(status["posting"]["session_valid"], true);
+    assert_eq!(status["username"], "pixel.example");
+    env.fails(&["auth", "status"], 2);
+}
+
+#[test]
+fn adopt_names_the_sign_in_from_before_profiles() {
+    let env = Env::signed_in();
+    // Lay out what the version without profiles left: the sign-in in the
+    // bare `session` entry, the account at the top level of the config, no
+    // profiles.
+    let vault = tiktok::store::test_vault(&env.config.join("tiktok").join("vault"));
+    let session = vault.get("work/session").unwrap().unwrap();
+    vault.put("session", &session).unwrap();
+    vault.delete("work/session").unwrap();
+    let path = env.config.join("tiktok").join("config.json");
+    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let account = cfg["profiles"]["work"].as_object().unwrap().clone();
+    let top = cfg.as_object_mut().unwrap();
+    top.remove("profiles");
+    top.extend(account);
+    std::fs::write(&path, cfg.to_string()).unwrap();
+
+    let out = env
+        .bare()
+        .args(["profiles", "adopt", "home", "--json"])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["action"], "adopted");
+    let status = env.json_as("home", &["auth", "status", "--check"]);
+    assert_eq!(status["posting"]["session_valid"], true);
+    assert_eq!(status["username"], "pixel.example");
+    assert_eq!(env.json_as("home", &["account"])["handle"], "pixel.example");
+    // The entry stayed where it was.
+    assert!(vault.contains("session").unwrap());
+    assert!(!vault.contains("home/session").unwrap());
+    // Adopting again changes nothing; under another name it is refused.
+    let v: Value = serde_json::from_slice(
+        &env.bare()
+            .args(["profiles", "adopt", "home", "--json"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(v["action"], "unchanged");
+    env.bare()
+        .args(["profiles", "adopt", "other", "--json"])
+        .assert()
+        .code(2);
 }

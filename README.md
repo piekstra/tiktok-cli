@@ -1,7 +1,8 @@
 # tiktok-cli (`tiktok`)
 
-Post prepared videos to a TikTok account and keep up with the comments on
-them, from the command line. It posts through TikTok's Content Posting API,
+Post prepared videos to TikTok accounts and keep up with the comments on
+them, from the command line. Each account is a profile, and every command
+that acts on one names it with `--profile <NAME>`. It posts through TikTok's Content Posting API,
 lists posts and their counts through the Display API, and reads and answers
 comments through TikTok's Social MCP server. Every command takes `--json`;
 every write takes `--dry-run`, and asks first unless `--force`. Conforms to
@@ -12,8 +13,38 @@ Unofficial; not affiliated with or endorsed by TikTok or ByteDance.
 ## Install
 
 ```sh
-make install          # cargo install --locked, then signs the binary
-tiktok auth key       # the first call after an install, with someone at the screen
+make install                      # cargo install --locked, then signs the binary
+tiktok --profile <NAME> auth key  # the first call after an install, with someone at the screen
+```
+
+## Profiles
+
+Every command that acts on an account or its credentials needs
+`--profile <NAME>`: `auth *`, `account`, `accounts list`, `posts *`,
+`comments *`, `social *` and `api`. There is no default profile, no
+environment variable that picks one, and a lone profile is never picked.
+Without the flag a command exits 2 before reading anything, listing the
+profiles there are. `--help`, `--version`, `info`, `registration`, `config`,
+`profiles`, `self-update` and `completions` need none.
+
+```sh
+tiktok profiles add work            # one profile per TikTok account
+tiktok profiles list
+tiktok profiles rename work studio  # its sign-ins and history move with it
+tiktok profiles remove studio       # asks first; --force
+tiktok profiles adopt home          # names the sign-in from before profiles
+```
+
+One TikTok app (`config` and `auth set-client`) serves every profile. Each
+profile has its own two sign-ins, kept in the vault as `<profile>/session`
+and `<profile>/social-session`, its own account settings under
+`profiles.<profile>` in the config, and its own post history,
+`history-<profile>.json`.
+
+**Upgrading from 0.1.** The sign-in 0.1 stored is not lost: `tiktok profiles
+adopt <NAME>` makes it profile `<NAME>`. That profile keeps reading the
+vault entries, settings and `history.json` 0.1 wrote, where they are, so the
+Keychain asks for nothing new. Adoption reads no keychain item.
 ```
 
 ## Owner checklist
@@ -41,22 +72,24 @@ creates neither. In order:
    An app without Direct Post leaves `video.publish` out; then run
    `tiktok config set scopes user.info.basic,user.info.profile,user.info.stats,video.list,video.upload`
    once, because tiktok asks for all six by default.
+   Add a profile for the account: `tiktok profiles add <NAME>`.
 6. **Sandbox.** Switch the app to Sandbox, Create Sandbox, Apply changes,
    and add the TikTok account from step 1 under **Target users**. A sandbox
    needs no app review and serves up to 10 accounts the owner manages.
 7. **Credentials into tiktok.** Copy the client key and client secret from
    the sandbox's Credentials:
-   `tiktok auth set-client --client-key <KEY> --stdin`, with the secret on
-   standard input. Then `tiktok auth login` (TikTok's consent page opens;
-   sign in as the account from step 1 and allow every scope), and
-   `tiktok auth key`.
+   `tiktok --profile <NAME> auth set-client --client-key <KEY> --stdin`, with
+   the secret on standard input; one app serves every profile. Then
+   `tiktok --profile <NAME> auth login` (TikTok's consent page opens; sign in
+   as the account from step 1 and allow every scope), and
+   `tiktok --profile <NAME> auth key`.
 8. **A first post, as a draft:**
-   `tiktok posts create first.mp4 --caption-file first.txt --draft`. Open the
+   `tiktok --profile <NAME> posts create first.mp4 --caption-file first.txt --draft`. Open the
    notification in the TikTok app, paste the caption tiktok printed, choose
    who sees it, and post. TikTok does not document whether a draft from a
    sandbox app can be posted publicly. This step answers that: note what the
    app allowed.
-9. **Comments.** `tiktok auth login --comments` signs in to TikTok's Social
+9. **Comments.** `tiktok --profile <NAME> auth login --comments` signs in to TikTok's Social
    MCP server. No developer app is involved; tiktok registers itself there as
    a client the first time. If the answer lists `missing_tools`, TikTok
    offers this account no comment tools. Switch the account to a Business
@@ -92,25 +125,25 @@ them.
 
 TikTok's API has no scheduling. `posts create --publish-at` is exit 2 for
 that reason. Whatever keeps the calendar (cron, launchd, a runner) runs
-`tiktok posts create … --force --json` at the time the post should go up;
-with `--draft`, that is when the owner gets the notification.
-`tiktok posts status <PUBLISH_ID>` (or `--video <FILE>`) reads the outcome
+`tiktok --profile <NAME> posts create … --force --json` at the time the post
+should go up; with `--draft`, that is when the owner gets the notification.
+`tiktok --profile <NAME> posts status <PUBLISH_ID>` (or `--video <FILE>`) reads the outcome
 later. A file already sent is refused unless `--again`, so a scheduler that
 retries does not post twice.
 
 ## Use
 
 ```sh
-tiktok posts create clip.mp4 --caption-file caption.txt --draft
-tiktok posts create clip.mp4 --caption "Aurora #pixelart" --privacy only-me --allow-comment
-tiktok posts create clip.mp4 --caption "…" --privacy everyone --dry-run   # shows the request
-tiktok posts status v_inbox_file~v2.123 --wait
-tiktok posts list --limit 10 --since 2027-01-01
-tiktok posts get 7000000000000000001
-tiktok comments unanswered
-tiktok comments list 7000000000000000001
-tiktok comments reply 7000000000000000001 7100000000000000003 "Snow is next week."
-tiktok account
+tiktok --profile work posts create clip.mp4 --caption-file caption.txt --draft
+tiktok --profile work posts create clip.mp4 --caption "Aurora #pixelart" --privacy only-me --allow-comment
+tiktok --profile work posts create clip.mp4 --caption "…" --privacy everyone --dry-run   # shows the request
+tiktok --profile work posts status v_inbox_file~v2.123 --wait
+tiktok --profile work posts list --limit 10 --since 2027-01-01
+tiktok --profile work posts get 7000000000000000001
+tiktok --profile work comments unanswered
+tiktok --profile work comments list 7000000000000000001
+tiktok --profile work comments reply 7000000000000000001 7100000000000000003 "Snow is next week."
+tiktok --profile work account
 ```
 
 | Command | What it does |
@@ -126,7 +159,8 @@ tiktok account
 | `comments reply` | Reply to a comment on one of the account's posts (comment-reply/v1) |
 | `social tools`, `social call` | The Social MCP server's tools, and a call to one that reads |
 | `api` | One request to open.tiktokapis.com as the signed-in account |
-| `config`, `info`, `self-update`, `completions` | The family's standard commands |
+| `profiles list\|add\|rename\|remove\|adopt` | The profiles, one per account (profile-list/v1, profile-change/v1); no `--profile` |
+| `config`, `info`, `self-update`, `completions` | The family's standard commands; no `--profile` |
 
 Before posting directly, tiktok reads `creator_info`. It shows the account
 it posts as, offers only the privacy levels the account has, keeps switched-off

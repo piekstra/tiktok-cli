@@ -4,18 +4,27 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 use clap_complete::Shell;
+use pk_cli_config::profile::command::ProfilesCommand;
+use pk_cli_config::profile::ProfileArg;
 use pk_cli_core::CommonArgs;
 use pk_cli_selfupdate::SelfUpdateArgs;
 
-/// One TikTok account through TikTok's official APIs: sign in, post videos
+/// TikTok accounts through TikTok's official APIs: sign in, post videos
 /// (directly or as drafts), list the posts with their counts, and read and
-/// answer the comments on them. Unofficial; not affiliated with or endorsed
-/// by TikTok.
+/// answer the comments on them. Each account is a profile, named with
+/// `--profile <NAME>` on every command that acts on one. Unofficial; not
+/// affiliated with or endorsed by TikTok.
 #[derive(Parser, Debug)]
 #[command(name = "tiktok", version, long_version = pk_cli_core::version!(), about, long_about = None)]
 pub struct Cli {
     #[command(flatten)]
     pub common: CommonArgs,
+
+    /// `--profile <NAME>`: the account a command acts on. Required by every
+    /// command that touches an account or its credentials; there is no
+    /// default.
+    #[command(flatten)]
+    pub profile: ProfileArg,
 
     /// Config file location (default ~/.config/tiktok/config.json).
     #[arg(long, global = true, value_name = "PATH", env = "TIKTOK_CONFIG")]
@@ -56,9 +65,14 @@ pub enum Command {
     /// GET needs --force.
     Api(ApiCmd),
     /// Non-secret settings: the app's client key, the sign-in's port and
-    /// scopes.
+    /// scopes. The app is shared by every profile; needs no --profile.
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// The profiles on this machine, one per TikTok account: list, add,
+    /// rename, remove, and adopt the sign-in from before profiles. Needs no
+    /// --profile.
+    #[command(subcommand)]
+    Profiles(ProfilesCommand),
     /// Update to the latest release from GitHub.
     SelfUpdate(SelfUpdateArgs),
     /// Print a shell completion script.
@@ -100,11 +114,13 @@ pub enum AuthCmd {
     /// The sign-in and whether it still works (auth-status/v1). Reads the
     /// Keychain only with --check.
     Status(StatusArgs),
-    /// Remove the stored sign-in; --revoke also revokes it at TikTok;
-    /// --forget also removes the client secret and the vault's key.
+    /// Remove the profile's stored sign-in; --revoke also revokes it at
+    /// TikTok; --forget also removes the profile's settings, and once no
+    /// other profile holds a sign-in, the client secret and the vault's key.
     Logout(LogoutArgs),
     /// Store the app's credentials: its client key in the config, and its
-    /// client secret, read from standard input, in the Keychain vault.
+    /// client secret, read from standard input, in the Keychain vault. One
+    /// app serves every profile.
     SetClient(SetClientArgs),
     /// Read the vault's key from the Keychain past every cache and say
     /// whether macOS had to ask (auth-key/v1). The first command to run after
@@ -146,7 +162,8 @@ pub struct LogoutArgs {
     /// Sign out of comments only, keeping the posting sign-in.
     #[arg(long, conflicts_with = "forget")]
     pub comments: bool,
-    /// Also remove the client secret and the vault's key.
+    /// Also remove the profile's settings, and once no other profile holds
+    /// a sign-in, the client secret and the vault's key.
     #[arg(long)]
     pub forget: bool,
 }

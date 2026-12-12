@@ -166,7 +166,8 @@ pub fn post_url(username: Option<&str>, id: &str) -> Option<String> {
 pub fn check_video_id(id: &str) -> Result<(), CliError> {
     if id.is_empty() || id.len() > 24 || !id.chars().all(|c| c.is_ascii_digit()) {
         return Err(CliError::Usage(format!(
-            "`{id}` is not a TikTok video id (digits; `tiktok posts list` shows them)"
+            "`{id}` is not a TikTok video id (digits; `{}` shows them)",
+            crate::cmd("posts list")
         )));
     }
     Ok(())

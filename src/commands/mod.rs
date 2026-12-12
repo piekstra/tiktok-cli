@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use clap::CommandFactory;
 use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_config::profile::{ProfileArg, ProfileName};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, CommonArgs, Reason};
 use pk_cli_http::BlockingTransport;
@@ -21,10 +22,10 @@ use serde_json::Value;
 
 use crate::cli::{AccountsCmd, Cli, Command};
 use crate::client::{login_remedy, Session};
-use crate::config::Config;
+use crate::config::{Account, Config};
 use crate::history::History;
 use crate::oauth::App;
-use crate::store::{self, Store};
+use crate::store::{self, Entries, Store};
 use crate::{tiktok, BIN, REPO};
 
 /// Points every TikTok host (the authorization page and the API) at one
@@ -34,7 +35,13 @@ use crate::{tiktok, BIN, REPO};
 pub const TEST_ROOT_ENV: &str = "TIKTOK_TEST_ROOT";
 
 pub fn run(cli: &Cli) -> Result<(), CliError> {
-    let ctx = Ctx::new(cli.common.clone(), cli.config.clone());
+    let ctx = Ctx::new(cli.common.clone(), cli.config.clone(), cli.profile.clone());
+    // Every command that acts on an account checks `--profile` first, before
+    // any keychain read or request: one without it fails here, exit 2,
+    // listing the profiles.
+    if needs_profile(&cli.command) {
+        ctx.profile()?;
+    }
     match &cli.command {
         Command::Auth(cmd) => auth::run(&ctx, cmd),
         Command::Registration => setup::registration(&ctx),
@@ -45,6 +52,17 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Social(cmd) => social::run(&ctx, cmd),
         Command::Api(a) => api::run(&ctx, a),
         Command::Config(cmd) => config::run(&ctx, cmd),
+        Command::Profiles(cmd) => {
+            let store = ctx.store()?;
+            pk_cli_config::profile::command::run(
+                cmd,
+                &crate::profiles::Host {
+                    config: &ctx.store_cfg,
+                    store: &store,
+                },
+                &ctx.common,
+            )
+        }
         Command::SelfUpdate(args) => Updater {
             repo: REPO.into(),
             binary: BIN.into(),
@@ -60,17 +78,70 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
     }
 }
 
+/// Whether `command` acts on an account or its credentials, and so needs
+/// `--profile`. The rest touch none: help and version (clap answers those),
+/// `info`, `registration`, `config` (the app's settings, shared by every
+/// profile), `profiles`, `self-update` and `completions`.
+pub fn needs_profile(command: &Command) -> bool {
+    match command {
+        Command::Auth(_)
+        | Command::Account
+        | Command::Accounts(_)
+        | Command::Social(_)
+        | Command::Posts(_)
+        | Command::Comments(_)
+        | Command::Api(_) => true,
+        Command::Registration
+        | Command::Config(_)
+        | Command::Profiles(_)
+        | Command::SelfUpdate(_)
+        | Command::Completions { .. }
+        | Command::Info => false,
+    }
+}
+
 pub struct Ctx {
     pub common: CommonArgs,
     pub store_cfg: ConfigStore,
+    pub profile_arg: ProfileArg,
 }
 
 impl Ctx {
-    pub fn new(common: CommonArgs, config: Option<PathBuf>) -> Self {
+    pub fn new(common: CommonArgs, config: Option<PathBuf>, profile_arg: ProfileArg) -> Self {
         Ctx {
             common,
             store_cfg: ConfigStore::new(BIN).with_override(config),
+            profile_arg,
         }
+    }
+
+    /// The profile named by `--profile`, which must be configured: exit 2
+    /// listing the profiles otherwise. Reads the config file only.
+    pub fn profile(&self) -> Result<ProfileName, CliError> {
+        let cfg = self.config()?;
+        let name = self.profile_arg.require(&cfg.profiles, BIN)?;
+        crate::set_profile(name.as_str());
+        Ok(name)
+    }
+
+    /// The profile's account settings.
+    pub fn account(&self) -> Result<(ProfileName, Account), CliError> {
+        let name = self.profile()?;
+        let account = self.config()?.account(&name)?;
+        Ok((name, account))
+    }
+
+    /// Write the profile's account settings.
+    pub fn save_account(&self, name: &ProfileName, account: &Account) -> Result<(), CliError> {
+        let mut cfg = self.config()?;
+        cfg.set_account(name, account)?;
+        self.save_config(&cfg)
+    }
+
+    /// Where the profile's sign-ins are kept.
+    pub fn entries(&self) -> Result<Entries, CliError> {
+        let name = self.profile()?;
+        Ok(Entries::of(&self.config()?.profiles, &name))
     }
 
     pub fn json(&self) -> bool {
@@ -91,14 +162,27 @@ impl Ctx {
         self.store_cfg.save(cfg)
     }
 
-    /// The post history beside the config.
+    /// The profile's post history beside the config.
     pub fn history(&self) -> Result<History, CliError> {
-        Ok(History::beside(&self.store_cfg.path()?))
+        let name = self.profile()?;
+        let adopted = self.entries()?.adopted();
+        Ok(History::beside(
+            &self.store_cfg.path()?,
+            name.as_str(),
+            adopted,
+        ))
     }
 
-    /// The vault. Opening it reads no keychain item.
+    /// The vault, for what every profile shares (the client secret, the
+    /// key). Opening it reads no keychain item.
     pub fn store(&self) -> Result<Store, CliError> {
         Store::open()
+    }
+
+    /// The vault, its sign-ins those of the profile. Opening it reads no
+    /// keychain item.
+    pub fn profile_store(&self) -> Result<Store, CliError> {
+        Ok(Store::open()?.for_profile(self.entries()?))
     }
 
     /// The renewal lock: tiktok's own, or a test's beside its config.
@@ -139,8 +223,9 @@ impl Ctx {
     pub fn client_key(&self, cfg: &Config) -> Result<String, CliError> {
         cfg.client_key.clone().ok_or_else(|| {
             CliError::Usage("no TikTok app is configured".into()).with_remedy(format!(
-                "create one at developers.tiktok.com (`{BIN} registration`), then `{BIN} auth \
-                 set-client --client-key <KEY> --stdin` with its client secret on standard input"
+                "create one at developers.tiktok.com (`{BIN} registration`), then `{}` with its \
+                 client secret on standard input",
+                crate::cmd("auth set-client --client-key <KEY> --stdin")
             ))
         })
     }
@@ -150,7 +235,8 @@ impl Ctx {
         let client_key = self.client_key(cfg)?;
         let client_secret = store.client_secret()?.ok_or_else(|| {
             CliError::Usage("the app's client secret is not stored".into()).with_remedy(format!(
-                "`{BIN} auth set-client --stdin` with the secret on standard input"
+                "`{}` with the secret on standard input",
+                crate::cmd("auth set-client --stdin")
             ))
         })?;
         Ok(App {
@@ -163,7 +249,7 @@ impl Ctx {
     pub fn parts(&self) -> Result<Parts, CliError> {
         Ok(Parts {
             transport: BlockingTransport::new()?,
-            store: self.store()?,
+            store: self.profile_store()?,
             lock: self.lock()?,
         })
     }
@@ -177,7 +263,7 @@ impl Ctx {
         let cfg = self.config()?;
         self.client_key(&cfg)?;
         let not_signed_in = || {
-            CliError::Auth("tiktok is not signed in".into())
+            CliError::Auth("this profile is not signed in".into())
                 .because(Reason::NoCredential)
                 .with_remedy(login_remedy())
         };
@@ -204,13 +290,13 @@ impl Ctx {
         &self,
         parts: &'a Parts,
     ) -> Result<crate::social::Social<'a, BlockingTransport>, CliError> {
-        let cfg = self.config()?;
+        let (_, account) = self.account()?;
         let not_signed_in = || {
-            CliError::Auth("tiktok is not signed in for comments".into())
+            CliError::Auth("this profile is not signed in for comments".into())
                 .because(Reason::NoCredential)
                 .with_remedy(crate::social::login_remedy())
         };
-        let client_id = cfg.social_client_id.clone().ok_or_else(not_signed_in)?;
+        let client_id = account.social_client_id.clone().ok_or_else(not_signed_in)?;
         if !parts.store.has_social_session()? {
             return Err(not_signed_in());
         }

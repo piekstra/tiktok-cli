@@ -11,7 +11,7 @@ use super::posts::PLATFORM;
 use super::{one_line, Ctx};
 use crate::cli::{CommentsCmd, ReplyArgs, UnansweredArgs};
 use crate::social::{self, Social};
-use crate::{tiktok, BIN};
+use crate::tiktok;
 
 /// The most comment pages (30 each) read for one post, and reply pages for
 /// one thread: enough for a small account, bounded for a large one.
@@ -31,8 +31,9 @@ pub fn run(ctx: &Ctx, cmd: &CommentsCmd) -> Result<(), CliError> {
 pub fn check_comment_id(id: &str) -> Result<(), CliError> {
     if id.is_empty() || id.len() > 32 || !id.chars().all(|c| c.is_ascii_digit()) {
         return Err(CliError::Usage(format!(
-            "`{}` is not a TikTok comment id (digits; `{BIN} comments list <POST_ID>` shows them)",
-            one_line(id, 40)
+            "`{}` is not a TikTok comment id (digits; `{}` shows them)",
+            one_line(id, 40),
+            crate::cmd("comments list <POST_ID>")
         )));
     }
     Ok(())
@@ -162,8 +163,8 @@ fn fill_replies<T: Transport>(social: &Social<'_, T>, c: &mut Comment) -> Result
 }
 
 fn post_url(ctx: &Ctx, post_id: &str) -> Option<String> {
-    let cfg = ctx.config().ok()?;
-    tiktok::post_url(cfg.username.as_deref(), post_id)
+    let (_, account) = ctx.account().ok()?;
+    tiktok::post_url(account.username.as_deref(), post_id)
 }
 
 fn list(ctx: &Ctx, post_id: &str) -> Result<(), CliError> {
@@ -358,7 +359,8 @@ fn reply(ctx: &Ctx, a: &ReplyArgs) -> Result<(), CliError> {
         .cloned()
     else {
         return Err(CliError::NotFound(format!(
-            "no comment {comment_id} on your post {post_id} (`{BIN} comments list {post_id}`)"
+            "no comment {comment_id} on your post {post_id} (`{}`)",
+            crate::cmd(&format!("comments list {post_id}"))
         )));
     };
     let url = post_url(ctx, &post_id);

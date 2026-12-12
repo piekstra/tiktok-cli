@@ -218,7 +218,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
             )));
         }
     }
-    let cfg = ctx.config()?;
+    let (_, cfg) = ctx.account()?;
     let parts = ctx.parts()?;
     let session = ctx.session(&parts)?;
     let scope = if plan.draft {
@@ -426,8 +426,8 @@ fn render_plan(v: &Value, dry: bool) {
              address"
         ),
         _ => println!(
-            "TikTok is still processing it (publish id {publish_id}); `{BIN} posts status \
-             {publish_id}` reads it later"
+            "TikTok is still processing it (publish id {publish_id}); `{}` reads it later",
+            crate::cmd(&format!("posts status {publish_id}"))
         ),
     }
 }
@@ -474,7 +474,7 @@ pub fn upload<T: Transport>(
                         "TikTok's upload address expired (it lasts an hour); nothing was posted"
                             .into(),
                     )
-                    .with_remedy(format!("`{BIN} posts create` again")))
+                    .with_remedy(format!("`{}` again", crate::cmd("posts create"))))
                 }
                 status => {
                     return Err(CliError::Upstream(format!(
@@ -644,7 +644,7 @@ fn status(ctx: &Ctx, a: &StatusCmdArgs) -> Result<(), CliError> {
         }
         (None, None) => unreachable!("clap requires one"),
     };
-    let cfg = ctx.config()?;
+    let (_, cfg) = ctx.account()?;
     let parts = ctx.parts()?;
     let session = ctx.session(&parts)?;
     let wait = if a.wait {
@@ -802,7 +802,7 @@ fn list(ctx: &Ctx, a: &ListArgs) -> Result<(), CliError> {
         ),
         None => None,
     };
-    let cfg = ctx.config()?;
+    let (_, cfg) = ctx.account()?;
     let parts = ctx.parts()?;
     let session = ctx.session(&parts)?;
     session.require_scope("video.list", "listing posts")?;
@@ -867,7 +867,10 @@ fn list(ctx: &Ctx, a: &ListArgs) -> Result<(), CliError> {
         .collect();
     output::table(&rows);
     if let Some(c) = &page.next_cursor {
-        ctx.note(format!("more: `{BIN} posts list --cursor {c}`"));
+        ctx.note(format!(
+            "more: `{}`",
+            crate::cmd(&format!("posts list --cursor {c}"))
+        ));
     }
     ctx.note("(public posts only: TikTok's API does not list private posts or drafts)");
     Ok(())
@@ -896,7 +899,7 @@ fn in_range(v: &Value, range: &pk_cli_core::RangeArgs) -> Range {
 
 fn get(ctx: &Ctx, id: &str) -> Result<(), CliError> {
     tiktok::check_video_id(id)?;
-    let cfg = ctx.config()?;
+    let (_, cfg) = ctx.account()?;
     let parts = ctx.parts()?;
     let session = ctx.session(&parts)?;
     session.require_scope("video.list", "reading a post")?;

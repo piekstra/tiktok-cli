@@ -4,11 +4,13 @@
 
 | What | Where |
 |---|---|
-| The app's client key, the loopback port, the scopes, the account's open id, username and display name, the scopes TikTok granted, the Social MCP client id and its redirect | `~/.config/tiktok/config.json` (owner-only) |
-| The posting history: publish id, file name, SHA-256, caption, status | `~/.config/tiktok/history.json` (owner-only) |
-| The app's client secret | the vault entry `client-secret` |
-| The posting sign-in (access and refresh token) | the vault entry `session` |
-| The comments sign-in | the vault entry `social-session` |
+| The app's client key, the loopback port, the scopes (shared by every profile) | `~/.config/tiktok/config.json` (owner-only) |
+| Per profile: the account's open id, username and display name, the scopes TikTok granted, the Social MCP client id and its redirect | `profiles.<profile>` in the same file |
+| Per profile: the posting history (publish id, file name, SHA-256, caption, status) | `~/.config/tiktok/history-<profile>.json` (owner-only) |
+| The app's client secret (shared) | the vault entry `client-secret` |
+| A profile's posting sign-in (access and refresh token) | the vault entry `<profile>/session` |
+| A profile's comments sign-in | the vault entry `<profile>/social-session` |
+| The sign-in from before profiles, once adopted (`profiles adopt <NAME>`) | where 0.1 kept it: the entries `session` and `social-session`, the top-level account keys, `history.json` |
 | The vault's key | the Keychain, service `piekstra.tiktok`, account `vault-key` |
 
 The vault is encrypted owner-only files under `~/.config/tiktok/vault/`
@@ -32,9 +34,16 @@ as TikTok gave it, sends no token with it, and never logs it.
 
 ## Revoking
 
-`tiktok auth logout --revoke` revokes the sign-ins at TikTok and removes
-them; `--comments` limits that to the comments sign-in. `--forget` also
-removes the client secret and the vault's key. A sign-in can also be
+`tiktok --profile <NAME> auth logout --revoke` revokes that profile's
+sign-ins at TikTok and removes them; `--comments` limits that to the
+comments sign-in. `--forget` also removes the profile's settings, and once
+no other profile holds a sign-in, the client secret and the vault's key.
+`tiktok profiles remove <NAME>` removes a profile's sign-ins, settings and
+history.
+
+Every command that reads a sign-in needs `--profile <NAME>` and checks it
+before the vault or the network is touched: there is no default profile and
+no environment variable that picks one. A sign-in can also be
 removed in the TikTok app under Settings, Security, Manage app permissions.
 
 ## Reporting

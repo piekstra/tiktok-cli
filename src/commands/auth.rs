@@ -53,7 +53,7 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
     ctx.client_key(&cfg)?;
     let lock = ctx.lock()?;
     lock.before_signin()?;
-    let store = ctx.store()?;
+    let store = ctx.profile_store()?;
     let app = ctx.app(&cfg, &store)?;
     let hosts = ctx.hosts();
 
@@ -93,7 +93,7 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
         return Err(CliError::Upstream(
             "TikTok gave no refresh token, so the sign-in would last two hours".into(),
         )
-        .with_remedy(format!("`{BIN} auth login` again")));
+        .with_remedy(format!("`{}` again", crate::cmd("auth login"))));
     }
     let granted = tokens.scope.clone().unwrap_or_default();
 
@@ -102,18 +102,18 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
     let user = user_info(&transport, &hosts.api, &tokens.access_token, &granted)?;
     lock.store_signin(|| store.set_session(&tokens))?;
 
-    let mut cfg = ctx.config()?;
-    cfg.open_id = str_field(&user, "open_id").or_else(|| {
+    let (profile, mut acct) = ctx.account()?;
+    acct.open_id = str_field(&user, "open_id").or_else(|| {
         tokens
             .extra
             .get("open_id")
             .and_then(Value::as_str)
             .map(str::to_string)
     });
-    cfg.username = str_field(&user, "username");
-    cfg.display_name = str_field(&user, "display_name");
-    cfg.granted_scopes = Some(granted.clone());
-    ctx.save_config(&cfg)?;
+    acct.username = str_field(&user, "username");
+    acct.display_name = str_field(&user, "display_name");
+    acct.granted_scopes = Some(granted.clone());
+    ctx.save_account(&profile, &acct)?;
 
     let asked: Vec<&str> = scopes.split(',').collect();
     let not_granted: Vec<&str> = asked
@@ -127,9 +127,10 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
         json!({
             "stored": true,
             "verified": true,
-            "open_id": cfg.open_id,
-            "username": cfg.username,
-            "display_name": cfg.display_name,
+            "profile": profile.as_str(),
+            "open_id": acct.open_id,
+            "username": acct.username,
+            "display_name": acct.display_name,
             "scope": granted,
             "not_granted": not_granted,
             "expires_at": tokens.expires_at_rfc3339(),
@@ -159,20 +160,20 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
 /// The comments sign-in: TikTok's Social MCP server, as a public client it
 /// registers once (RFC 7591), PKCE and the loopback redirect.
 fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
-    let mut cfg = ctx.config()?;
-    let port = cfg.port();
+    let port = ctx.config()?.port();
+    let (profile, mut acct) = ctx.account()?;
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let lock = ctx.lock()?;
     lock.before_signin()?;
-    let store = ctx.store()?;
+    let store = ctx.profile_store()?;
     let endpoints = Endpoints::at(&ctx.hosts().social);
     let transport = pk_cli_http::BlockingTransport::new()?;
     let oauth_client = OAuthClient::new(&transport, BIN, env!("CARGO_PKG_VERSION"));
 
-    let registered = cfg
+    let registered = acct
         .social_client_id
         .clone()
-        .filter(|_| cfg.social_redirect_uri.as_deref() == Some(redirect.as_str()));
+        .filter(|_| acct.social_redirect_uri.as_deref() == Some(redirect.as_str()));
     let client_id = match registered {
         Some(id) => id,
         None => {
@@ -180,10 +181,10 @@ fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
                 .software("tiktok-cli", env!("CARGO_PKG_VERSION"));
             let client = block_on(oauth_client.register(&endpoints.register, &metadata, None))?;
             let id = client.client_id.clone();
-            cfg.social_client_id = Some(id.clone());
-            cfg.social_redirect_uri = Some(redirect.clone());
+            acct.social_client_id = Some(id.clone());
+            acct.social_redirect_uri = Some(redirect.clone());
             // Kept at once: a sign-in that stops here reuses it next time.
-            ctx.save_config(&cfg)?;
+            ctx.save_account(&profile, &acct)?;
             id
         }
     };
@@ -239,8 +240,8 @@ fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
             .collect()
     };
     lock.store_signin(|| store.set_social_session(&tokens))?;
-    cfg.social_scopes = tokens.scope.clone();
-    ctx.save_config(&cfg)?;
+    acct.social_scopes = tokens.scope.clone();
+    ctx.save_account(&profile, &acct)?;
 
     let needed = [
         social::TOOL_POSTS,
@@ -264,6 +265,7 @@ fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
         json!({
             "stored": true,
             "verified": true,
+            "profile": profile.as_str(),
             "for": "comments",
             "scope": tokens.scope,
             "not_granted": not_granted,
@@ -358,25 +360,27 @@ fn user_info(
 
 fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
     let cfg = ctx.config()?;
-    let store = ctx.store()?;
+    let (profile, acct) = ctx.account()?;
+    let store = ctx.profile_store()?;
     let stored = store.has_session()?;
     let social_stored = store.has_social_session()?;
     let mut v = json!({
         "required": true,
         "authenticated": stored || social_stored,
         "method": "browser-session",
-        "username": cfg.username,
-        "account": cfg.open_id,
-        "display_name": cfg.display_name,
+        "profile": profile.as_str(),
+        "username": acct.username,
+        "account": acct.open_id,
+        "display_name": acct.display_name,
         "credential_in_keychain": stored || social_stored,
         "client_configured": cfg.client_key.is_some(),
         "client_secret_stored": store.has_client_secret()?,
-        "scope": cfg.granted_scopes,
-        "posting": {"signed_in": stored, "scope": cfg.granted_scopes},
+        "scope": acct.granted_scopes,
+        "posting": {"signed_in": stored, "scope": acct.granted_scopes},
         "comments": {
             "signed_in": social_stored,
-            "client_registered": cfg.social_client_id.is_some(),
-            "scope": cfg.social_scopes,
+            "client_registered": acct.social_client_id.is_some(),
+            "scope": acct.social_scopes,
         },
     });
     let mut code = 0;
@@ -437,14 +441,17 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
         } else if let Some(m) = v["posting"]["error"]["message"].as_str() {
             println!("Posting: not usable: {m}");
         } else {
-            println!("Posting: not signed in (`{BIN} auth login`).");
+            println!("Posting: not signed in (`{}`).", crate::cmd("auth login"));
         }
         if v["comments"]["signed_in"] == true && v["comments"]["error"].is_null() {
             println!("Comments: signed in.");
         } else if let Some(m) = v["comments"]["error"]["message"].as_str() {
             println!("Comments: not usable: {m}");
         } else {
-            println!("Comments: not signed in (`{BIN} auth login --comments`).");
+            println!(
+                "Comments: not signed in (`{}`).",
+                crate::cmd("auth login --comments")
+            );
         }
         if v["client_configured"] != true || v["client_secret_stored"] != true {
             println!("The TikTok app for posting is not fully set (`{BIN} registration`).");
@@ -475,8 +482,9 @@ fn check_comments(ctx: &Ctx) -> Result<Option<String>, CliError> {
 }
 
 fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
-    let mut cfg = ctx.config()?;
-    let store = ctx.store()?;
+    let cfg = ctx.config()?;
+    let (profile, mut acct) = ctx.account()?;
+    let store = ctx.profile_store()?;
     let lock = ctx.lock()?;
     let mut revoked = Vec::new();
     if a.revoke {
@@ -491,7 +499,7 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
                 }
             }
         }
-        if let (true, Some(client_id)) = (store.has_social_session()?, &cfg.social_client_id) {
+        if let (true, Some(client_id)) = (store.has_social_session()?, &acct.social_client_id) {
             if let Some(rt) = store.social_session()?.and_then(|t| t.refresh_token()) {
                 let url = Endpoints::at(&ctx.hosts().social).revoke;
                 if oauth::revoke_public(&transport, &url, client_id, &rt)? {
@@ -507,15 +515,29 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
     if lock.forget(|| store.delete_social_session())? {
         removed.push("comments");
     }
+    // --forget: this profile's settings go, and the vault is cleared (the
+    // client secret and its key) only once no other profile holds a
+    // sign-in, so forgetting one account never signs another out.
     let mut cleared = 0;
+    let mut kept_for = Vec::new();
     if a.forget {
-        cleared = lock.forget(|| store.clear())?;
+        acct = crate::config::Account::default();
+        for other in cfg.profiles.names().filter(|n| **n != profile) {
+            let e = crate::store::Entries::of(&cfg.profiles, other);
+            if store.vault().contains(&e.session)? || store.vault().contains(&e.social)? {
+                kept_for.push(other.to_string());
+            }
+        }
+        if kept_for.is_empty() {
+            cleared = lock.forget(|| store.clear())?;
+        }
+    } else {
+        if !a.comments {
+            acct.clear_posting();
+        }
+        acct.clear_social();
     }
-    if !a.comments {
-        cfg.clear_account();
-    }
-    cfg.clear_social();
-    ctx.save_config(&cfg)?;
+    ctx.save_account(&profile, &acct)?;
     output::emit(
         ctx.json(),
         "auth-logout",
@@ -523,8 +545,10 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
             "deleted": !removed.is_empty(),
             "removed": removed,
             "revoked": revoked,
+            "profile": profile.as_str(),
             "forgot": a.forget,
             "entries_cleared": cleared,
+            "vault_kept_for": kept_for,
         }),
         |v| {
             let list = |k: &str| -> Vec<String> {
@@ -544,8 +568,15 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
             if !revoked.is_empty() {
                 println!("Revoked at TikTok: {}.", revoked.join(" and "));
             }
-            if a.forget {
+            let kept = list("vault_kept_for");
+            if a.forget && kept.is_empty() {
                 println!("The client secret and the vault's key are removed too.");
+            } else if a.forget {
+                println!(
+                    "The client secret and the vault's key are kept: profile(s) {} still sign \
+                     in with them.",
+                    kept.join(", ")
+                );
             }
         },
     );
@@ -577,10 +608,10 @@ fn set_client(ctx: &Ctx, a: &SetClientArgs) -> Result<(), CliError> {
     output::emit(
         ctx.json(),
         "auth-set-client",
-        json!({"client_key": cfg.client_key, "secret_stored": secret.is_some()}),
+        json!({"client_key": cfg.client_key, "secret_stored": secret.is_some(), "shared": true}),
         |v| {
             println!(
-                "TikTok app {} set{}",
+                "TikTok app {} set for every profile{}",
                 v["client_key"].as_str().unwrap_or("-"),
                 if secret.is_some() {
                     "; its client secret is in the Keychain vault"

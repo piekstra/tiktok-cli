@@ -50,7 +50,7 @@ const ATTEMPTS: u32 = 3;
 const MAX_WAIT: Duration = Duration::from_secs(30);
 
 pub fn login_remedy() -> String {
-    format!("`{BIN} auth login --comments`")
+    format!("`{}`", crate::cmd("auth login --comments"))
 }
 
 /// The server's OAuth endpoints, under its own path.
@@ -209,8 +209,8 @@ pub fn fit_arguments(
                 "TikTok's `{name}` asks for `{r}`, which this sign-in does not give tiktok"
             ))
             .with_remedy(format!(
-                "`{BIN} social tools --json` shows what each tool asks for; send it to tiktok's \
-                 maintainers"
+                "`{}` shows what each tool asks for; send it to tiktok's maintainers",
+                crate::cmd("social tools --json")
             )));
         }
     }
@@ -484,8 +484,9 @@ impl<'a, T: Transport> Social<'a, T> {
                 ))
                 .because(TOOL_MISSING)
                 .with_remedy(format!(
-                    "`{BIN} social tools` lists what it offers; a free TikTok for Business \
-                     account linked in the TikTok app may add it"
+                    "`{}` lists what it offers; a free TikTok for Business account linked in \
+                     the TikTok app may add it",
+                    crate::cmd("social tools")
                 ))
             })
     }

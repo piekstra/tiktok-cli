@@ -58,9 +58,10 @@ command. It does not follow, like or comment on other people's posts.</p>
     whose key is held by your operating system's keychain (the macOS
     Keychain on a Mac).</li>
   <li><strong>A settings file</strong>: your TikTok app's client key, the
+    names you give your profiles (one per account), and for each, the
     account's id, username and display name, the permissions TikTok granted,
     and the client id TikTok issued for the comments sign-in.</li>
-  <li><strong>A posting history</strong>: for each video you send, its file
+  <li><strong>A posting history</strong> for each profile: for each video you send, its file
     name and SHA-256 fingerprint, the caption, the audience, when it was
     sent, and the id, address and status TikTok gave it. It stops the same
     file being posted twice.</li>
@@ -81,14 +82,17 @@ no TikTok data is sent there.</p>
 
 <h2>Revoking access and deleting data</h2>
 <ul>
-  <li><code>tiktok auth logout --revoke</code> asks TikTok to revoke the
-    sign-ins and deletes them from your computer. Without
-    <code>--revoke</code> it only deletes them. Adding
-    <code>--forget</code> also deletes the client secret and the store's
-    key.</li>
+  <li><code>tiktok --profile &lt;NAME&gt; auth logout --revoke</code> asks
+    TikTok to revoke that profile's sign-ins and deletes them from your
+    computer. Without <code>--revoke</code> it only deletes them. Adding
+    <code>--forget</code> also deletes the profile's settings, and once no
+    other profile is signed in, the client secret and the store's key.
+    <code>tiktok profiles remove &lt;NAME&gt;</code> deletes a profile with
+    its sign-ins, settings and posting history.</li>
   <li>You can also remove tiktok-cli's access at any time in the TikTok
     app's security settings, among the apps you have given access to. Then
-    run <code>tiktok auth logout</code> to delete the stored sign-ins.</li>
+    run <code>tiktok --profile &lt;NAME&gt; auth logout</code> to delete the
+    stored sign-ins.</li>
   <li>Everything tiktok-cli keeps is in the folder
     <code>~/.config/tiktok</code> (the settings file, the posting history
     and the encrypted store) and in one keychain item,

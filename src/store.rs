@@ -5,8 +5,13 @@
 //! `~/.config/tiktok/vault/`, all under one key, the keychain item
 //! `vault-key` in `piekstra.tiktok`.
 //!
-//! - [`CLIENT_SECRET`]: the OAuth client's secret (`auth set-client`).
-//! - [`SESSION`]: the sign-in, a `pk_cli_auth::oauth::TokenSet` as JSON.
+//! - [`CLIENT_SECRET`]: the OAuth client's secret (`auth set-client`),
+//!   shared by every profile: one TikTok app signs in each account.
+//! - [`SESSION`] and [`SOCIAL_SESSION`]: a profile's two sign-ins, each a
+//!   `pk_cli_auth::oauth::TokenSet` as JSON, under `<profile>/session` and
+//!   `<profile>/social-session` ([`Entries::of`]). The profile that adopted
+//!   the sign-in from before profiles keeps the bare `session` and
+//!   `social-session` entries that version wrote.
 //!
 //! A run with nothing stored reads no keychain item at all.
 //!
@@ -19,7 +24,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use pk_cli_auth::oauth::TokenSet;
+use pk_cli_auth::profile::Slot;
 use pk_cli_auth::vault::{self, KeyStore, Vault};
+use pk_cli_config::profile::{ProfileName, Profiles};
 use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::Secret;
 
@@ -39,10 +46,48 @@ pub const SESSION: &str = "session";
 /// The comments sign-in (TikTok's Social MCP server), a `TokenSet` as JSON.
 pub const SOCIAL_SESSION: &str = "social-session";
 
-/// tiktok's vault.
+/// Where one profile's two sign-ins are kept in the vault.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entries {
+    /// The posting sign-in (Login Kit).
+    pub session: String,
+    /// The comments sign-in (TikTok's Social MCP server).
+    pub social: String,
+}
+
+impl Entries {
+    /// Profile `name`'s entries: `<name>/session` and
+    /// `<name>/social-session`, or for the profile that adopted the sign-in
+    /// from before profiles, the bare entries that version wrote.
+    pub fn of(profiles: &Profiles, name: &ProfileName) -> Entries {
+        Entries {
+            session: entry(profiles, name, SESSION),
+            social: entry(profiles, name, SOCIAL_SESSION),
+        }
+    }
+
+    /// Whether these are the adopted, pre-profiles entries.
+    pub fn adopted(&self) -> bool {
+        self.session == SESSION
+    }
+}
+
+/// `name`'s vault entry `entry`, by [`Slot::of`]. tiktok kept its sign-in in
+/// the vault before profiles too, so the adopted profile's slot is that
+/// bare entry rather than a keychain item of its own.
+fn entry(profiles: &Profiles, name: &ProfileName, entry: &str) -> String {
+    match Slot::of(profiles, name, entry) {
+        Slot::Vault(e) => e,
+        Slot::Keychain(_) => entry.to_string(),
+    }
+}
+
+/// tiktok's vault, and with [`Store::for_profile`] the entries of the
+/// profile a command acts on.
 #[derive(Clone)]
 pub struct Store {
     vault: Arc<Vault>,
+    entries: Option<Entries>,
 }
 
 impl Store {
@@ -50,18 +95,13 @@ impl Store {
     /// [`KEYCHAIN_SERVICE_ENV`] a test's.
     pub fn open() -> Result<Store, CliError> {
         let vault = if hermetic() {
-            let dir = test_vault_dir()?;
-            Vault::new(
-                TestFileKeys {
-                    dir: dir.with_file_name("test-keys"),
-                },
-                dir,
-            )
+            test_vault(&test_vault_dir()?)
         } else {
             Vault::for_binary(BIN)?
         };
         Ok(Store {
             vault: Arc::new(vault),
+            entries: None,
         })
     }
 
@@ -69,7 +109,22 @@ impl Store {
     pub fn with_vault(vault: Vault) -> Store {
         Store {
             vault: Arc::new(vault),
+            entries: None,
         }
+    }
+
+    /// This store, its sign-ins those of the profile at `entries`.
+    pub fn for_profile(mut self, entries: Entries) -> Store {
+        self.entries = Some(entries);
+        self
+    }
+
+    /// The profile's entries. Every command that reads a sign-in has
+    /// checked `--profile` first, so a store without them is a bug.
+    fn entries(&self) -> Result<&Entries, CliError> {
+        self.entries
+            .as_ref()
+            .ok_or_else(|| CliError::Other("internal: a sign-in was read without a profile".into()))
     }
 
     pub fn vault(&self) -> &Vault {
@@ -88,32 +143,32 @@ impl Store {
     /// does not read is an error, never `None`: treating it as absent would
     /// read as an unexplained logout.
     pub fn session(&self) -> Result<Option<TokenSet>, CliError> {
-        self.tokens(SESSION, "")
+        self.tokens(&self.entries()?.session, "")
     }
 
     pub fn set_session(&self, tokens: &TokenSet) -> Result<(), CliError> {
-        self.set_tokens(SESSION, tokens)
+        self.set_tokens(&self.entries()?.session, tokens)
     }
 
     /// Whether a sign-in is stored, read without the key.
     pub fn has_session(&self) -> Result<bool, CliError> {
-        self.vault.contains(SESSION)
+        self.vault.contains(&self.entries()?.session)
     }
 
     pub fn social_session(&self) -> Result<Option<TokenSet>, CliError> {
-        self.tokens(SOCIAL_SESSION, " --comments")
+        self.tokens(&self.entries()?.social, " --comments")
     }
 
     pub fn set_social_session(&self, tokens: &TokenSet) -> Result<(), CliError> {
-        self.set_tokens(SOCIAL_SESSION, tokens)
+        self.set_tokens(&self.entries()?.social, tokens)
     }
 
     pub fn has_social_session(&self) -> Result<bool, CliError> {
-        self.vault.contains(SOCIAL_SESSION)
+        self.vault.contains(&self.entries()?.social)
     }
 
     pub fn delete_social_session(&self) -> Result<bool, CliError> {
-        self.vault.delete(SOCIAL_SESSION)
+        self.vault.delete(&self.entries()?.social)
     }
 
     fn tokens(&self, entry: &str, login_flag: &str) -> Result<Option<TokenSet>, CliError> {
@@ -124,7 +179,8 @@ impl Store {
             CliError::Auth("the stored sign-in does not read".into())
                 .because(Reason::CredentialUnreadable)
                 .with_remedy(format!(
-                    "`{BIN} auth login{login_flag}`; the new sign-in replaces it"
+                    "`{}`; the new sign-in replaces it",
+                    crate::cmd(&format!("auth login{login_flag}"))
                 ))
         })
     }
@@ -141,7 +197,15 @@ impl Store {
 
     /// Remove the sign-in; whether there was one. Reads no keychain item.
     pub fn delete_session(&self) -> Result<bool, CliError> {
-        self.vault.delete(SESSION)
+        self.vault.delete(&self.entries()?.session)
+    }
+
+    /// Whether the sign-in from before profiles is still in the vault (the
+    /// bare `session` or `social-session` entry). Reads no keychain item:
+    /// `Vault::contains` looks for the entry's file and decrypts nothing, so
+    /// it can never raise a dialog.
+    pub fn has_legacy_sign_in(&self) -> Result<bool, CliError> {
+        Ok(self.vault.contains(SESSION)? || self.vault.contains(SOCIAL_SESSION)?)
     }
 
     /// Remove every entry and the vault's key; how many entries there were.
@@ -154,14 +218,30 @@ impl Store {
 fn remedied(e: CliError) -> CliError {
     match e.remedy() {
         Some(vault::REMEDY_DELETE_ENTRY) => e
-            .with_remedy(format!("`{BIN} auth logout`, then sign in again"))
+            .with_remedy(format!(
+                "`{}`, then sign in again",
+                crate::cmd("auth logout")
+            ))
             .because(Reason::CredentialUnreadable),
         Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
-            "`{BIN} auth logout --forget` removes the sign-in, the client secret and the key; \
-             then set the client and sign in again"
+            "`{}` for each profile removes its sign-ins; the last one also removes the client \
+             secret and the key; then set the client and sign in again",
+            crate::cmd("auth logout --forget")
         )),
         _ => e,
     }
+}
+
+/// The test vault at `dir` (`$XDG_CONFIG_HOME/tiktok/vault`), its key a
+/// file beside it: what a hermetic run opens. Public so the black-box tests
+/// can lay out what an earlier version left; never the owner's vault.
+pub fn test_vault(dir: &std::path::Path) -> Vault {
+    Vault::new(
+        TestFileKeys {
+            dir: dir.with_file_name("test-keys"),
+        },
+        dir,
+    )
 }
 
 /// The vault's key as an owner-only file, for the tests and the smoke run
@@ -242,7 +322,11 @@ mod tests {
     #[test]
     fn a_session_round_trips_and_a_bad_entry_is_an_error() {
         let dir = tmp("session");
-        let store = Store::with_vault(Vault::new(MemoryKeys::new(), &dir));
+        let mut profiles = Profiles::new();
+        let work = ProfileName::parse("work").unwrap();
+        profiles.add(work.clone());
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), &dir))
+            .for_profile(Entries::of(&profiles, &work));
         assert!(store.session().unwrap().is_none());
         assert!(!store.has_session().unwrap());
         let t: TokenSet = serde_json::from_value(serde_json::json!({
@@ -258,11 +342,25 @@ mod tests {
             store.session().unwrap().unwrap().access_token,
             "synthetic-access"
         );
-        store.vault().put(SESSION, &Secret::new("{nope")).unwrap();
+        assert!(store.vault().contains("work/session").unwrap());
+        assert!(!store.vault().contains(SESSION).unwrap());
+        store
+            .vault()
+            .put("work/session", &Secret::new("{nope"))
+            .unwrap();
         let e = store.session().unwrap_err();
         assert_eq!(e.exit_code(), 3);
         assert!(!e.to_string().contains("nope"));
         assert!(store.delete_session().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_store_without_a_profile_reads_no_sign_in() {
+        let dir = tmp("unscoped");
+        let store = Store::with_vault(Vault::new(MemoryKeys::new(), &dir));
+        assert!(store.has_session().is_err());
+        assert!(store.session().is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
