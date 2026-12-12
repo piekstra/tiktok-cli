@@ -89,8 +89,8 @@ drops it on its next write. To go back:
    vault, unseen by 0.1. `tiktok auth logout --forget` under 0.1 removes
    them with everything else.
 
-With no `config.json.pre-profiles` (0.2 never wrote the config), there is
-nothing to restore.
+With no `config.json.pre-profiles`, 0.2 never wrote the config or started it
+itself, and there is nothing to restore.
 
 ### Other
 
