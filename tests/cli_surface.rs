@@ -419,16 +419,13 @@ fn an_account_command_without_profile_exits_2_listing_the_profiles() {
 }
 
 #[test]
-fn with_no_profiles_the_error_names_profiles_add() {
+fn with_no_profiles_the_error_names_add_and_adopt() {
     let out = tt().args(["posts", "list", "--json"]).assert().code(2);
     let err = error_of(&out);
-    assert!(
-        err["error"]["remedy"]
-            .as_str()
-            .unwrap()
-            .contains("tiktok profiles add <NAME>"),
-        "{err}"
-    );
+    let remedy = err["error"]["remedy"].as_str().unwrap();
+    for command in ["tiktok profiles add <NAME>", "tiktok profiles adopt <NAME>"] {
+        assert!(remedy.contains(command), "{err}");
+    }
 }
 
 #[test]

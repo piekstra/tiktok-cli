@@ -907,3 +907,36 @@ fn a_post_stops_before_the_upload_when_its_profile_goes_meanwhile() {
         }
     }
 }
+
+#[test]
+fn set_client_waits_for_the_lock_a_forget_clears_the_vault_under() {
+    let env = Env::signed_in();
+    let lock = pk_cli_auth::refresh_lock::RefreshLock::at(
+        env.config.join("tiktok").join("token-refresh.lock"),
+    );
+    let mut cmd = StdCommand::new(support_bin::path());
+    for (k, v) in env.vars() {
+        cmd.env(k, v);
+    }
+    let mut child = lock
+        .hold(|| {
+            let mut child = cmd
+                .args(["auth", "set-client", "--stdin"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            use std::io::Write;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(b"synthetic-secret-two").unwrap();
+            drop(stdin);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            assert!(child.try_wait().unwrap().is_none());
+            Ok(child)
+        })
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let vault = tiktok::store::test_vault(&env.config.join("tiktok").join("vault"));
+    let stored = vault.get("client-secret").unwrap().unwrap();
+    assert_eq!(stored.expose(), "synthetic-secret-two");
+}

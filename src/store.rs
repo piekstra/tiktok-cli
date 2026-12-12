@@ -248,9 +248,10 @@ impl Store {
         Ok(count)
     }
 
-    /// Remove every entry and the vault's key; how many entries there were.
-    pub fn clear(&self) -> Result<usize, CliError> {
-        self.vault.clear()
+    /// Remove the app's client secret; whether there was one. Reads no
+    /// keychain item.
+    pub fn delete_client_secret(&self) -> Result<bool, CliError> {
+        self.vault.delete(CLIENT_SECRET)
     }
 }
 

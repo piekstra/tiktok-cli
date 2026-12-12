@@ -9,8 +9,8 @@
   `account`, `accounts list`, `posts create|status|list|get`,
   `comments list|unanswered|reply`, `social tools|call` and `api`. Without
   it the command exits 2 before reading the vault or reaching TikTok, and
-  lists the profiles there are (or names `tiktok profiles add <NAME>` when
-  there are none). There is no default profile, no environment variable,
+  lists the profiles there are (or names `tiktok profiles add <NAME>` and
+  `tiktok profiles adopt <NAME>` when there are none). There is no default profile, no environment variable,
   and a lone profile is never picked. Callers, scheduled jobs included, must
   pass it: `tiktok --profile <NAME> posts create …`.
 - Still without `--profile`: `--help`, `--version`, `info`, `registration`,
@@ -94,7 +94,9 @@ itself, and there is nothing to restore.
 
 ### Other
 
-- cli-common v0.50.0, up from v0.46.0.
+- `auth set-client` stores the client secret under the token renewal's lock,
+  so a `logout --forget` in another run does not delete it.
+- cli-common v0.51.0, up from v0.46.0.
 - Every config write is a locked read-modify-write (cli-common's
   `ConfigStore::update`), so two runs writing at once both land. The lock is
   the empty file `~/.config/tiktok/config.json.lock`. A run that cannot get

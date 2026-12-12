@@ -744,10 +744,13 @@ struct VaultCleared {
 /// client secret and its key) only when no other entry is left in it: a
 /// profile's, this one's included if another run just stored one, one from
 /// before profiles that no profile has adopted yet, or one nothing points
-/// to. Entries are counted by their files, so no key is read. The check and the
-/// clear are one critical section, under the lock every sign-in is stored
-/// under, with the config read inside it, so a profile added or signed in
-/// meanwhile is seen.
+/// to. Entries are counted by their files, so no key is read.
+///
+/// The client secret is every profile's, so it goes last. The look, its
+/// delete and the key's are one critical section, under the lock that every
+/// sign-in, renewal, rename and `auth set-client` writes the vault under: no
+/// entry can appear between them. `clear_if_empty` looks again under the
+/// vault's own lock, so even a writer outside this one keeps its key.
 fn clear_vault(ctx: &Ctx, lock: &RefreshLock, store: &Store) -> Result<VaultCleared, CliError> {
     lock.hold(|| {
         let cfg = ctx.config()?;
@@ -769,7 +772,10 @@ fn clear_vault(ctx: &Ctx, lock: &RefreshLock, store: &Store) -> Result<VaultClea
         let sign_ins = store.entry_count()? - usize::from(store.has_client_secret()?);
         out.unclaimed = sign_ins.saturating_sub(known);
         if sign_ins == 0 {
-            out.entries = store.clear()?;
+            out.entries = usize::from(store.delete_client_secret()?);
+            if !store.vault().clear_if_empty()? {
+                out.unclaimed = store.entry_count()?.max(1);
+            }
         }
         Ok(out)
     })
@@ -815,9 +821,12 @@ fn set_client(ctx: &Ctx, a: &SetClientArgs) -> Result<(), CliError> {
     } else {
         None
     };
-    // The keychain first, outside the config's lock: it can prompt.
+    // The keychain first, outside the config's lock: it can prompt. Under the
+    // lock a sign-in is stored under, so a `logout --forget` in another run
+    // does not delete the secret as a leftover.
     if let Some(s) = &secret {
-        ctx.store()?.set_client_secret(s)?;
+        let store = ctx.store()?;
+        ctx.lock()?.store_signin(|| store.set_client_secret(s))?;
     }
     let client_key = ctx.update_config(|cfg| {
         if let Some(k) = &a.client_key {
@@ -864,7 +873,7 @@ fn read_stdin_secret(what: &str) -> Result<Secret, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pk_cli_auth::vault::{MemoryKeys, Vault};
+    use pk_cli_auth::vault::{KeyStore, MemoryKeys, Vault, KEY_ACCOUNT};
     use pk_cli_config::profile::ProfileArg;
     use pk_cli_config::ConfigStore;
     use pk_cli_core::CommonArgs;
@@ -878,6 +887,7 @@ mod tests {
         ctx: Ctx,
         lock: RefreshLock,
         store: Store,
+        keys: std::sync::Arc<MemoryKeys>,
         work: ProfileName,
         entries: Entries,
     }
@@ -905,7 +915,8 @@ mod tests {
                 Ok(Entries::of(&cfg.profiles, &work))
             })
             .unwrap();
-        let store = Store::with_vault(Vault::new(MemoryKeys::new(), dir.join("vault")))
+        let keys = std::sync::Arc::new(MemoryKeys::new());
+        let store = Store::with_vault(Vault::new(keys.clone(), dir.join("vault")))
             .for_profile(entries.clone());
         store.set_session(&tokens("old")).unwrap();
         Fixture {
@@ -913,6 +924,7 @@ mod tests {
             dir,
             ctx,
             store,
+            keys,
             work,
             entries,
         }
@@ -1076,11 +1088,13 @@ mod tests {
         assert!(vault.kept_for.is_empty() && !vault.unadopted_kept);
         assert!(f.store.vault().contains("home/session").unwrap());
         assert!(f.store.has_client_secret().unwrap());
+        assert!(f.keys.get(KEY_ACCOUNT).unwrap().is_some());
         // With only the app's secret left, it goes.
         f.store.vault().delete("home/session").unwrap();
         let vault = clear_vault(&f.ctx, &f.lock, &f.store).unwrap();
         assert_eq!((vault.entries, vault.unclaimed), (1, 0));
         assert!(!f.store.has_client_secret().unwrap());
+        assert!(f.keys.get(KEY_ACCOUNT).unwrap().is_none());
     }
 
     #[test]

@@ -10,6 +10,7 @@
 //! and `history.json`.
 
 use std::cell::RefCell;
+use std::path::Path;
 
 use pk_cli_auth::refresh_lock::RefreshLock;
 use pk_cli_config::profile::command::{Change, ProfileHost};
@@ -110,11 +111,12 @@ impl Host<'_> {
 }
 
 /// Say what the vault could not attribute to a profile.
-fn note_unreadable(unreadable: usize) {
+fn note_unreadable(unreadable: usize, vault: &Path) {
     if unreadable > 0 {
         eprintln!(
-            "note: {unreadable} file(s) in tiktok's vault do not decrypt and were left as they \
-             are; signing in again replaces a profile's own"
+            "note: {unreadable} file(s) in {} do not decrypt and were left as they are; \
+             signing in again replaces a profile's own, and any other can be deleted there",
+            vault.display()
         );
     }
 }
@@ -176,7 +178,7 @@ impl ProfileHost for Host<'_> {
                 .rename_profile(from.as_str(), to.as_str())
                 .map(Some)
         })?;
-        note_unreadable(moved.map_or(0, |m| m.unreadable));
+        note_unreadable(moved.map_or(0, |m| m.unreadable), self.store.vault().dir());
         #[cfg(test)]
         if self.fail_after_vault {
             return Err(CliError::Other("injected failure after the vault".into()));
@@ -215,7 +217,7 @@ impl ProfileHost for Host<'_> {
         }
         if self.holds(&entries)? {
             let removed = self.lock.forget(|| vault.remove_profile(name.as_str()))?;
-            note_unreadable(removed.unreadable);
+            note_unreadable(removed.unreadable, vault.dir());
         }
         Ok(())
     }
