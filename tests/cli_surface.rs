@@ -160,7 +160,7 @@ fn a_read_without_an_app_or_sign_in_is_exit_2_or_3() {
     assert!(error_of(&out)["error"]["remedy"]
         .as_str()
         .unwrap()
-        .contains("tiktok --profile work auth set-client"));
+        .contains("tiktok auth set-client"));
     let cfg = seeded(&["work"]);
     tt().env("XDG_CONFIG_HOME", &cfg)
         .args(["config", "set", "client_key", "awexamplekey0001"])
@@ -237,7 +237,6 @@ fn bad_arguments_fail_before_anything_is_read() {
             "x",
         ],
         vec!["social", "call", "account_user_comment_reply_create"],
-        vec!["auth", "set-client"],
         vec!["auth", "login", "--scopes", "nope"],
         vec!["api", "GET", "v2/user/info/"],
     ] {
@@ -265,6 +264,12 @@ fn bad_arguments_fail_before_anything_is_read() {
     ] {
         tt().args(&args).arg("--json").assert().code(2);
     }
+    // `auth set-client` needs no profile: its own check refuses it.
+    let out = tt().args(["auth", "set-client", "--json"]).assert().code(2);
+    assert!(!error_of(&out)["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--profile"));
 }
 
 #[test]
@@ -360,7 +365,6 @@ const ACCOUNT_COMMANDS: &[&[&str]] = &[
     &["auth", "login"],
     &["auth", "status"],
     &["auth", "logout"],
-    &["auth", "set-client", "--stdin"],
     &["auth", "key", "--no-dialog"],
     &["account"],
     &["accounts", "list"],
@@ -457,6 +461,7 @@ fn profile_free_commands_run_without_it() {
         vec!["config", "show", "--json"],
         vec!["config", "set", "port", "53700"],
         vec!["config", "unset", "port"],
+        vec!["auth", "set-client", "--client-key", "awexamplekey0001"],
         vec!["profiles", "list", "--json"],
         vec!["--version"],
         vec!["--help"],

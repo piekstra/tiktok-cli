@@ -8,7 +8,11 @@
 //! The app is shared by every profile; each profile's account settings are
 //! under `profiles.<name>`.
 
+use std::path::{Path, PathBuf};
+
 use pk_cli_config::profile::{ProfileName, Profiles};
+use pk_cli_config::ConfigStore;
+use pk_cli_core::private_file::{self, Replace};
 use pk_cli_core::CliError;
 use serde::{Deserialize, Serialize};
 
@@ -172,6 +176,55 @@ impl Config {
     }
 }
 
+/// Appended to the config's file name for the copy taken before 0.2 first
+/// writes it: `config.json.pre-profiles`, what a rollback to 0.1 restores.
+pub const PRE_PROFILES_SUFFIX: &str = ".pre-profiles";
+
+/// Save `cfg`, first copying a config 0.1 wrote (one with no `profiles`)
+/// to `config.json.pre-profiles`, once. 0.2 moves the account settings under
+/// a profile and 0.1 would drop that key, so the copy is what a rollback
+/// restores (CHANGELOG, "Rolling back").
+pub fn save(store: &ConfigStore, cfg: &Config) -> Result<(), CliError> {
+    backup_pre_profiles(&store.path()?)?;
+    store.save(cfg)
+}
+
+/// Where the pre-profiles copy of the config at `path` goes.
+pub fn pre_profiles_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(PRE_PROFILES_SUFFIX);
+    path.with_file_name(name)
+}
+
+fn backup_pre_profiles(path: &Path) -> Result<(), CliError> {
+    let backup = pre_profiles_path(path);
+    if backup.exists() {
+        return Ok(());
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(CliError::Other(format!("reading {}: {e}", path.display()))),
+    };
+    // A file with `profiles` was written by 0.2 already: nothing of 0.1's
+    // is left in it to keep.
+    let written_by_0_2 = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .is_some_and(|v| v.get("profiles").is_some());
+    if written_by_0_2 {
+        return Ok(());
+    }
+    match private_file::write(&backup, text.as_bytes(), Replace::Never) {
+        Ok(()) => Ok(()),
+        // Another run took it first: the same file.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(CliError::Other(format!(
+            "keeping a copy of the config at {}: {e}",
+            backup.display()
+        ))),
+    }
+}
+
 /// A TikTok client key: letters and digits, as the developer portal shows
 /// it. The message names no part of the value.
 pub fn check_client_key(key: &str) -> Result<(), CliError> {
@@ -190,6 +243,41 @@ pub fn check_client_key(key: &str) -> Result<(), CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_save_keeps_a_copy_of_a_0_1_config_once() {
+        let dir = std::env::temp_dir().join(format!("tiktok-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let store = ConfigStore::new("tiktok").with_override(Some(path.clone()));
+        let old = r#"{"client_key":"awexamplekey0001","username":"example.creator"}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut cfg: Config = store.load().unwrap();
+        let home = ProfileName::parse("home").unwrap();
+        cfg.profiles.adopt_legacy(home.clone(), "session").unwrap();
+        let account = cfg.account(&home).unwrap();
+        cfg.set_account(&home, &account).unwrap();
+        save(&store, &cfg).unwrap();
+        let backup = pre_profiles_path(&path);
+        assert!(backup.ends_with("config.json.pre-profiles"));
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), old);
+        // Later saves leave the copy as it was.
+        cfg.port = Some(53700);
+        save(&store, &cfg).unwrap();
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), old);
+        let saved: Config = store.load().unwrap();
+        assert_eq!(saved.legacy, Account::default());
+        assert_eq!(
+            saved.account(&home).unwrap().username.as_deref(),
+            Some("example.creator")
+        );
+        // A config 0.2 wrote first gets no copy.
+        std::fs::remove_file(&backup).unwrap();
+        save(&store, &cfg).unwrap();
+        assert!(!backup.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn set_checks_each_key() {

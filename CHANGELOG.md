@@ -5,7 +5,7 @@
 ### Changed (breaking for callers)
 
 - **`--profile <NAME>` is required** on every command that acts on an
-  account or its credentials: `auth login|status|logout|set-client|key`,
+  account or its credentials: `auth login|status|logout|key`,
   `account`, `accounts list`, `posts create|status|list|get`,
   `comments list|unanswered|reply`, `social tools|call` and `api`. Without
   it the command exits 2 before reading the vault or reaching TikTok, and
@@ -14,17 +14,26 @@
   and a lone profile is never picked. Callers, scheduled jobs included, must
   pass it: `tiktok --profile <NAME> posts create …`.
 - Still without `--profile`: `--help`, `--version`, `info`, `registration`,
-  `config path|show|set|unset` (the app's settings, which every profile
-  shares), `profiles …`, `self-update` and `completions`.
+  `config path|show|set|unset` and `auth set-client` (the app's settings
+  and client secret, which every profile shares), `profiles …`,
+  `self-update` and `completions`.
 - `auth logout --forget` removes that profile's sign-ins and settings. It
   clears the vault (the client secret and the key) only when no other
-  profile holds a sign-in, and says which profiles kept it otherwise
-  (`vault_kept_for`).
+  account has a sign-in in it: another profile (`vault_kept_for`), or the
+  0.1 sign-in while no profile has adopted it (`unadopted_sign_in_kept`).
+  The check and the clear run under the refresh lock, with the config read
+  inside it.
 - `auth status`, `auth login` and `auth logout` answer with `profile`.
 - Messages that name a command include the profile, e.g.
   `tiktok --profile work auth login --comments`.
 
 ### Added
+
+- The first time 0.2 writes a config 0.1 wrote, it keeps a copy as
+  `~/.config/tiktok/config.json.pre-profiles`, once. See "Rolling back".
+- `profiles rename` and `profiles remove` can be run again after a failure
+  partway: every check comes before the first move, and a step already done
+  counts as done.
 
 - `tiktok profiles list|add|rename|remove|adopt` (cli-common's
   `ProfilesCommand`; `profile-list/v1`, `profile-change/v1`).
@@ -47,6 +56,26 @@ tiktok --profile <NAME> auth status --check
 file and reads no keychain item. The adopted profile keeps reading those
 entries, the account keys at the top of the config and `history.json`; its
 first sign-in or logout moves the account keys under `profiles.<NAME>`.
+
+### Rolling back to 0.1
+
+0.1 does not know `profiles`. It loads a 0.2 config, ignores the key, and
+drops it on its next write. To go back:
+
+1. Install 0.1.
+2. Restore the 0.1 config: `cp ~/.config/tiktok/config.json.pre-profiles
+   ~/.config/tiktok/config.json`. Settings changed under 0.2 since (`config
+   set`) are lost with it; set them again.
+3. The profile that adopted the 0.1 sign-in used the bare `session`,
+   `social-session` and `history.json` in place, so 0.1 finds them, unless
+   that profile was removed or forgot its sign-in: then run `tiktok auth
+   login` (and `auth login --comments`) again.
+4. Sign-ins of profiles added under 0.2 (`<profile>/session`) stay in the
+   vault, unseen by 0.1. `tiktok auth logout --forget` under 0.1 removes
+   them with everything else.
+
+With no `config.json.pre-profiles` (0.2 never wrote the config), there is
+nothing to restore.
 
 ### Other
 

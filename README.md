@@ -20,12 +20,14 @@ tiktok --profile <NAME> auth key  # the first call after an install, with someon
 ## Profiles
 
 Every command that acts on an account or its credentials needs
-`--profile <NAME>`: `auth *`, `account`, `accounts list`, `posts *`,
+`--profile <NAME>`: `auth login|status|logout|key`, `account`, `accounts list`, `posts *`,
 `comments *`, `social *` and `api`. There is no default profile, no
 environment variable that picks one, and a lone profile is never picked.
 Without the flag a command exits 2 before reading anything, listing the
 profiles there are. `--help`, `--version`, `info`, `registration`, `config`,
-`profiles`, `self-update` and `completions` need none.
+`auth set-client`, `profiles`, `self-update` and `completions` need none:
+`config` and `auth set-client` set the TikTok app, which every profile
+shares.
 
 ```sh
 tiktok profiles add work            # one profile per TikTok account
@@ -44,7 +46,9 @@ and `<profile>/social-session`, its own account settings under
 **Upgrading from 0.1.** The sign-in 0.1 stored is not lost: `tiktok profiles
 adopt <NAME>` makes it profile `<NAME>`. That profile keeps reading the
 vault entries, settings and `history.json` 0.1 wrote, where they are, so the
-Keychain asks for nothing new. Adoption reads no keychain item.
+Keychain asks for nothing new. Adoption reads no keychain item. The first
+time 0.2 writes the config it keeps 0.1's as `config.json.pre-profiles`;
+CHANGELOG.md's "Rolling back to 0.1" says how to go back.
 ```
 
 ## Owner checklist
@@ -78,8 +82,9 @@ creates neither. In order:
    needs no app review and serves up to 10 accounts the owner manages.
 7. **Credentials into tiktok.** Copy the client key and client secret from
    the sandbox's Credentials:
-   `tiktok --profile <NAME> auth set-client --client-key <KEY> --stdin`, with
-   the secret on standard input; one app serves every profile. Then
+   `tiktok auth set-client --client-key <KEY> --stdin`, with the secret on
+   standard input; one app serves every profile, so this takes no
+   `--profile`. Then
    `tiktok --profile <NAME> auth login` (TikTok's consent page opens; sign in
    as the account from step 1 and allow every scope), and
    `tiktok --profile <NAME> auth key`.
@@ -148,7 +153,8 @@ tiktok --profile work account
 
 | Command | What it does |
 |---|---|
-| `auth login [--comments]\|status\|logout\|set-client\|key` | The app, both sign-ins, the Keychain |
+| `auth login [--comments]\|status\|logout\|key` | A profile's two sign-ins, the Keychain |
+| `auth set-client` | The TikTok app's client key and secret, shared by every profile; no `--profile` |
 | `registration` | The developer-portal steps, redirect URI and scopes (registration/v1) |
 | `account`, `accounts list` | The signed-in account, its counts, what it may post now (account/v1, account-list/v1) |
 | `posts create <VIDEO>` | Post directly (`--privacy`) or as a draft (`--draft`), with the chunked upload and the status poll (post-create/v1) |

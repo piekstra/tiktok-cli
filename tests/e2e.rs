@@ -229,7 +229,8 @@ impl Env {
     }
 
     fn with_client(self) -> Env {
-        self.tt()
+        // The app is shared by every profile: no --profile.
+        self.bare()
             .args([
                 "auth",
                 "set-client",
@@ -701,4 +702,38 @@ fn adopt_names_the_sign_in_from_before_profiles() {
         .args(["profiles", "adopt", "other", "--json"])
         .assert()
         .code(2);
+}
+
+#[test]
+fn forget_keeps_a_sign_in_from_before_profiles_no_profile_adopted() {
+    let env = Env::signed_in();
+    // A 0.1 sign-in, not adopted yet, beside the new profile's.
+    let vault = tiktok::store::test_vault(&env.config.join("tiktok").join("vault"));
+    let session = vault.get("work/session").unwrap().unwrap();
+    vault.put("session", &session).unwrap();
+
+    let out = env.json(&["auth", "logout", "--forget"]);
+    assert_eq!(out["unadopted_sign_in_kept"], true);
+    assert_eq!(out["entries_cleared"], 0);
+    assert!(!vault.contains("work/session").unwrap());
+    // The earlier sign-in and the app's secret are still there, and adopting
+    // it works.
+    assert!(vault.contains("session").unwrap());
+    assert!(vault.contains("client-secret").unwrap());
+    env.bare()
+        .args(["profiles", "adopt", "home"])
+        .assert()
+        .success();
+    let status = env.json_as("home", &["auth", "status", "--check"]);
+    assert_eq!(status["posting"]["session_valid"], true);
+
+    // Once nothing else holds a sign-in, --forget clears the vault.
+    env.bare()
+        .args(["profiles", "remove", "work", "--force"])
+        .assert()
+        .success();
+    let out = env.json_as("home", &["auth", "logout", "--forget"]);
+    assert_eq!(out["unadopted_sign_in_kept"], false);
+    assert_eq!(out["vault_kept_for"], serde_json::json!([]));
+    assert!(!vault.contains("client-secret").unwrap());
 }

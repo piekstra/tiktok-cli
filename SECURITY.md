@@ -10,6 +10,7 @@
 | The app's client secret (shared) | the vault entry `client-secret` |
 | A profile's posting sign-in (access and refresh token) | the vault entry `<profile>/session` |
 | A profile's comments sign-in | the vault entry `<profile>/social-session` |
+| The config as 0.1 wrote it, copied once before 0.2 first writes it | `~/.config/tiktok/config.json.pre-profiles` (owner-only) |
 | The sign-in from before profiles, once adopted (`profiles adopt <NAME>`) | where 0.1 kept it: the entries `session` and `social-session`, the top-level account keys, `history.json` |
 | The vault's key | the Keychain, service `piekstra.tiktok`, account `vault-key` |
 
@@ -37,7 +38,8 @@ as TikTok gave it, sends no token with it, and never logs it.
 `tiktok --profile <NAME> auth logout --revoke` revokes that profile's
 sign-ins at TikTok and removes them; `--comments` limits that to the
 comments sign-in. `--forget` also removes the profile's settings, and once
-no other profile holds a sign-in, the client secret and the vault's key.
+no other account has a sign-in in the vault (another profile, or the 0.1
+sign-in no profile has adopted yet), the client secret and the vault's key.
 `tiktok profiles remove <NAME>` removes a profile's sign-ins, settings and
 history.
 

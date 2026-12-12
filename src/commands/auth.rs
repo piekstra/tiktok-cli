@@ -161,7 +161,7 @@ fn login(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
 /// registers once (RFC 7591), PKCE and the loopback redirect.
 fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
     let port = ctx.config()?.port();
-    let (profile, mut acct) = ctx.account()?;
+    let (profile, acct) = ctx.account()?;
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let lock = ctx.lock()?;
     lock.before_signin()?;
@@ -181,10 +181,12 @@ fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
                 .software("tiktok-cli", env!("CARGO_PKG_VERSION"));
             let client = block_on(oauth_client.register(&endpoints.register, &metadata, None))?;
             let id = client.client_id.clone();
-            acct.social_client_id = Some(id.clone());
-            acct.social_redirect_uri = Some(redirect.clone());
             // Kept at once: a sign-in that stops here reuses it next time.
-            ctx.save_account(&profile, &acct)?;
+            // Re-read after the request, and write only this change.
+            let (_, mut fresh) = ctx.account()?;
+            fresh.social_client_id = Some(id.clone());
+            fresh.social_redirect_uri = Some(redirect.clone());
+            ctx.save_account(&profile, &fresh)?;
             id
         }
     };
@@ -240,6 +242,9 @@ fn login_comments(ctx: &Ctx, a: &LoginArgs) -> Result<(), CliError> {
             .collect()
     };
     lock.store_signin(|| store.set_social_session(&tokens))?;
+    // Re-read after the sign-in, which waited on a person, and write only
+    // this change.
+    let (_, mut acct) = ctx.account()?;
     acct.social_scopes = tokens.scope.clone();
     ctx.save_account(&profile, &acct)?;
 
@@ -483,7 +488,7 @@ fn check_comments(ctx: &Ctx) -> Result<Option<String>, CliError> {
 
 fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
     let cfg = ctx.config()?;
-    let (profile, mut acct) = ctx.account()?;
+    let (profile, acct) = ctx.account()?;
     let store = ctx.profile_store()?;
     let lock = ctx.lock()?;
     let mut revoked = Vec::new();
@@ -516,21 +521,37 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
         removed.push("comments");
     }
     // --forget: this profile's settings go, and the vault is cleared (the
-    // client secret and its key) only once no other profile holds a
-    // sign-in, so forgetting one account never signs another out.
+    // client secret and its key) only when no other account has a sign-in
+    // in it: another profile's, or one from before profiles that no profile
+    // has adopted yet. The check and the clear are one critical section,
+    // under the lock every sign-in is stored under, with the config read
+    // inside it, so a profile added or signed in meanwhile is seen.
     let mut cleared = 0;
     let mut kept_for = Vec::new();
+    let mut unadopted_kept = false;
+    if a.forget {
+        (cleared, kept_for, unadopted_kept) = lock.hold(|| {
+            let cfg = ctx.config()?;
+            let mut kept = Vec::new();
+            for other in cfg.profiles.names().filter(|n| **n != profile) {
+                let e = crate::store::Entries::of(&cfg.profiles, other);
+                if store.vault().contains(&e.session)? || store.vault().contains(&e.social)? {
+                    kept.push(other.to_string());
+                }
+            }
+            let unadopted = cfg.profiles.legacy_owner().is_none() && store.has_legacy_sign_in()?;
+            if kept.is_empty() && !unadopted {
+                Ok((store.clear()?, kept, false))
+            } else {
+                Ok((0, kept, unadopted))
+            }
+        })?;
+    }
+    // Re-read the profile's settings: the revoke and the lock may have
+    // waited, and only this profile's change is written.
+    let (_, mut acct) = ctx.account()?;
     if a.forget {
         acct = crate::config::Account::default();
-        for other in cfg.profiles.names().filter(|n| **n != profile) {
-            let e = crate::store::Entries::of(&cfg.profiles, other);
-            if store.vault().contains(&e.session)? || store.vault().contains(&e.social)? {
-                kept_for.push(other.to_string());
-            }
-        }
-        if kept_for.is_empty() {
-            cleared = lock.forget(|| store.clear())?;
-        }
     } else {
         if !a.comments {
             acct.clear_posting();
@@ -549,6 +570,7 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
             "forgot": a.forget,
             "entries_cleared": cleared,
             "vault_kept_for": kept_for,
+            "unadopted_sign_in_kept": unadopted_kept,
         }),
         |v| {
             let list = |k: &str| -> Vec<String> {
@@ -569,13 +591,23 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
                 println!("Revoked at TikTok: {}.", revoked.join(" and "));
             }
             let kept = list("vault_kept_for");
-            if a.forget && kept.is_empty() {
+            let unadopted = v["unadopted_sign_in_kept"] == true;
+            if a.forget && kept.is_empty() && !unadopted {
                 println!("The client secret and the vault's key are removed too.");
             } else if a.forget {
+                let mut holders = Vec::new();
+                if !kept.is_empty() {
+                    holders.push(format!("profile(s) {}", kept.join(", ")));
+                }
+                if unadopted {
+                    holders.push(format!(
+                        "the sign-in from before profiles (`{BIN} profiles adopt <NAME>` names \
+                         it)"
+                    ));
+                }
                 println!(
-                    "The client secret and the vault's key are kept: profile(s) {} still sign \
-                     in with them.",
-                    kept.join(", ")
+                    "The client secret and the vault's key are kept for {}.",
+                    holders.join(" and ")
                 );
             }
         },

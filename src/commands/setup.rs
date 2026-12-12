@@ -38,7 +38,7 @@ pub fn registration(ctx: &Ctx) -> Result<(), CliError> {
                 "Scopes: user.info.basic, user.info.profile, user.info.stats, video.list, video.upload, video.publish.".to_string(),
                 "Switch the app to Sandbox, Create Sandbox, Apply changes, and under Target users add the TikTok account that posts.".to_string(),
                 format!("Add a profile for the account: `{BIN} profiles add <NAME>`. One app serves every profile."),
-                format!("Copy the Client key and Client secret from Credentials: `{BIN} --profile <NAME> auth set-client --client-key <KEY> --stdin` with the secret on standard input."),
+                format!("Copy the Client key and Client secret from Credentials: `{BIN} auth set-client --client-key <KEY> --stdin` with the secret on standard input; one app serves every profile."),
                 format!("`{BIN} --profile <NAME> auth login`, signed in to TikTok as the target user."),
             ],
             "comments": format!("Comments need no app: `{BIN} --profile <NAME> auth login --comments` signs in to TikTok's Social MCP server, which registers tiktok as a client the first time."),
@@ -74,8 +74,8 @@ pub fn info(ctx: &Ctx) -> Result<(), CliError> {
             required: true,
             method: "browser-session".into(),
             login_hint: Some(format!(
-                "{BIN} registration; {BIN} profiles add <NAME>; {BIN} --profile <NAME> auth \
-                 set-client --client-key <KEY> --stdin; {BIN} --profile <NAME> auth login"
+                "{BIN} registration; {BIN} profiles add <NAME>; {BIN} auth set-client \
+                 --client-key <KEY> --stdin; {BIN} --profile <NAME> auth login"
             )),
         },
         &[

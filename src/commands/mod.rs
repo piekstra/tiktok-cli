@@ -20,7 +20,7 @@ use pk_cli_http::BlockingTransport;
 use pk_cli_selfupdate::Updater;
 use serde_json::Value;
 
-use crate::cli::{AccountsCmd, Cli, Command};
+use crate::cli::{AccountsCmd, AuthCmd, Cli, Command};
 use crate::client::{login_remedy, Session};
 use crate::config::{Account, Config};
 use crate::history::History;
@@ -56,10 +56,7 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
             let store = ctx.store()?;
             pk_cli_config::profile::command::run(
                 cmd,
-                &crate::profiles::Host {
-                    config: &ctx.store_cfg,
-                    store: &store,
-                },
+                &crate::profiles::Host::new(&ctx.store_cfg, &store),
                 &ctx.common,
             )
         }
@@ -80,10 +77,14 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
 
 /// Whether `command` acts on an account or its credentials, and so needs
 /// `--profile`. The rest touch none: help and version (clap answers those),
-/// `info`, `registration`, `config` (the app's settings, shared by every
-/// profile), `profiles`, `self-update` and `completions`.
+/// `info`, `registration`, `config` and `auth set-client` (the app's
+/// settings and secret, shared by every profile), `profiles`, `self-update`
+/// and `completions`.
 pub fn needs_profile(command: &Command) -> bool {
     match command {
+        // The app's client key and secret, which every profile shares, as
+        // `config` is.
+        Command::Auth(AuthCmd::SetClient(_)) => false,
         Command::Auth(_)
         | Command::Account
         | Command::Accounts(_)
@@ -159,7 +160,7 @@ impl Ctx {
     }
 
     pub fn save_config(&self, cfg: &Config) -> Result<(), CliError> {
-        self.store_cfg.save(cfg)
+        crate::config::save(&self.store_cfg, cfg)
     }
 
     /// The profile's post history beside the config.
@@ -223,9 +224,8 @@ impl Ctx {
     pub fn client_key(&self, cfg: &Config) -> Result<String, CliError> {
         cfg.client_key.clone().ok_or_else(|| {
             CliError::Usage("no TikTok app is configured".into()).with_remedy(format!(
-                "create one at developers.tiktok.com (`{BIN} registration`), then `{}` with its \
-                 client secret on standard input",
-                crate::cmd("auth set-client --client-key <KEY> --stdin")
+                "create one at developers.tiktok.com (`{BIN} registration`), then `{BIN} auth \
+                 set-client --client-key <KEY> --stdin` with its client secret on standard input"
             ))
         })
     }
@@ -235,8 +235,7 @@ impl Ctx {
         let client_key = self.client_key(cfg)?;
         let client_secret = store.client_secret()?.ok_or_else(|| {
             CliError::Usage("the app's client secret is not stored".into()).with_remedy(format!(
-                "`{}` with the secret on standard input",
-                crate::cmd("auth set-client --stdin")
+                "`{BIN} auth set-client --stdin` with the secret on standard input"
             ))
         })?;
         Ok(App {

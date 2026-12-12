@@ -120,7 +120,7 @@ pub enum AuthCmd {
     Logout(LogoutArgs),
     /// Store the app's credentials: its client key in the config, and its
     /// client secret, read from standard input, in the Keychain vault. One
-    /// app serves every profile.
+    /// app serves every profile, so this needs no --profile.
     SetClient(SetClientArgs),
     /// Read the vault's key from the Keychain past every cache and say
     /// whether macOS had to ask (auth-key/v1). The first command to run after
